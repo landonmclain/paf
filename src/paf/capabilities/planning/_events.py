@@ -19,7 +19,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
-from paf.capabilities.planning._types import PlanItem
+from paf.capabilities.planning._types import PlanItem, PlanMeta
 from paf.events import GenericEventEmitter, Listener
 
 
@@ -39,6 +39,7 @@ class PlanEventType(str, Enum):  # noqa: UP042 - str-Enum hybrid keeps event_typ
     status_changed = "status_changed"
     deleted = "deleted"
     completed = "completed"
+    metadata_changed = "metadata_changed"
 
 
 class PlanEvent(BaseModel):
@@ -51,8 +52,9 @@ class PlanEvent(BaseModel):
     """
 
     event_type: PlanEventType
-    item: PlanItem
+    item: PlanItem | None = None
     previous_state: PlanItem | None = None
+    meta: PlanMeta | None = None
 
 
 EventCallback = Listener[PlanEvent]

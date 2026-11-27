@@ -187,6 +187,8 @@ def test_rest_endpoint_returns_authoritative_snapshot() -> None:
         "agent": "demo_assistant",
         "items": [{"id": "c5b38e0a", "content": "step one", "status": "completed"}],
         "item_count": 1,
+        "goal": "The goal",
+        "note": "Context",
     }
 
     class _Sess:
@@ -200,6 +202,13 @@ def test_rest_endpoint_returns_authoritative_snapshot() -> None:
             ),
             mock.patch.object(
                 sse, "_plan_snapshot", new=mock.AsyncMock(return_value=payload["items"])
+            ),
+            mock.patch.object(
+                sse,
+                "plan_metadata",
+                new=mock.AsyncMock(
+                    return_value=mock.Mock(goal="The goal", note="Context")
+                ),
             ),
         ):
             resp = await sse.conversation_plan("conv-1")  # type: ignore[attr-defined]

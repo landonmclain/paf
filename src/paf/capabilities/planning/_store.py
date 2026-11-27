@@ -19,7 +19,7 @@ import anyio.to_thread
 
 from paf.capabilities._storage import FlatFileStorage, StorageService
 from paf.capabilities.planning._events import PlanEvent, PlanEventEmitter, PlanEventType
-from paf.capabilities.planning._types import PlanItem, TaskStatus
+from paf.capabilities.planning._types import PlanItem, PlanMeta, TaskStatus
 
 
 @runtime_checkable
@@ -33,6 +33,16 @@ class PlanStore(Protocol):
     async def get_items(self) -> list[PlanItem]:
         """Return every step in insertion order."""
         ...  # pragma: no cover
+
+    async def get_meta(self) -> PlanMeta:
+        """Return plan-wide context."""
+        ...
+
+    async def update_meta(
+        self, *, goal: str | None = None, note: str | None = None
+    ) -> PlanMeta:
+        """Update the specified metadata fields."""
+        ...
 
     async def set_items(self, items: list[PlanItem]) -> None:
         """Replace the whole list with `items`.
@@ -188,7 +198,26 @@ class InMemoryPlanStore:
 
     def __init__(self, *, event_emitter: PlanEventEmitter | None = None) -> None:
         self._items: list[PlanItem] = []
+        self._meta = PlanMeta()
         self._emitter = event_emitter
+
+    async def get_meta(self) -> PlanMeta:
+        return self._meta.model_copy()
+
+    async def update_meta(
+        self, *, goal: str | None = None, note: str | None = None
+    ) -> PlanMeta:
+        values = self._meta.model_dump()
+        if goal is not None:
+            values["goal"] = goal
+        if note is not None:
+            values["note"] = note
+        self._meta = PlanMeta.model_validate(values)
+        if self._emitter is not None:
+            await self._emitter.emit_plan(
+                PlanEvent(event_type=PlanEventType.metadata_changed, meta=self._meta)
+            )
+        return self._meta.model_copy()
 
     async def get_items(self) -> list[PlanItem]:
         """Return every step in insertion order."""
@@ -300,11 +329,49 @@ class FilePlanStore:
         return [PlanItem.model_validate(row) for row in rows]
 
     def _save_sync(self, items: list[PlanItem]) -> None:
+        old = self._storage.read(self.KIND, self._conversation_id)
+        payload = dict(old) if isinstance(old, dict) else {}
+        payload["items"] = [item.model_dump() for item in items]
         self._storage.write(
             self.KIND,
             self._conversation_id,
-            {"items": [item.model_dump() for item in items]},
+            payload,
         )
+
+    def _get_meta_sync(self) -> PlanMeta:
+        payload = self._storage.read(self.KIND, self._conversation_id)
+        return PlanMeta.model_validate(
+            payload.get("meta", {}) if isinstance(payload, dict) else {}
+        )
+
+    def _update_meta_sync(self, goal: str | None, note: str | None) -> PlanMeta:
+        with self._mutation_lock():
+            payload = self._storage.read(self.KIND, self._conversation_id)
+            data = (
+                dict(payload) if isinstance(payload, dict) else {"items": payload or []}
+            )
+            values = PlanMeta.model_validate(data.get("meta", {})).model_dump()
+            if goal is not None:
+                values["goal"] = goal
+            if note is not None:
+                values["note"] = note
+            meta = PlanMeta.model_validate(values)
+            data["meta"] = meta.model_dump()
+            self._storage.write(self.KIND, self._conversation_id, data)
+            return meta
+
+    async def get_meta(self) -> PlanMeta:
+        return await anyio.to_thread.run_sync(self._get_meta_sync)
+
+    async def update_meta(
+        self, *, goal: str | None = None, note: str | None = None
+    ) -> PlanMeta:
+        meta = await anyio.to_thread.run_sync(self._update_meta_sync, goal, note)
+        if self._emitter is not None:
+            await self._emitter.emit_plan(
+                PlanEvent(event_type=PlanEventType.metadata_changed, meta=meta)
+            )
+        return meta
 
     def _get_items_sync(self) -> list[PlanItem]:
         return [_snapshot(item) for item in self._load_sync()]

@@ -105,6 +105,7 @@ CORE_TOOL_NAMES = (
     "update_task_statuses",
     "remove_task",
     "update_task_note",
+    "update_plan",
 )
 """Tools registered in every mode. `tools=['write_plan']` narrows the surface to
 just the whole-plan tool."""
@@ -168,7 +169,7 @@ def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
         for item, number, depth in walk_tree(items):
             line = f"{'  ' * depth}{number}. {status_icon(item.status)} [{item.id}] {item.content}"
             waiting = [
-                by_id[dep_id].content
+                f"[{dep_id}] {by_id[dep_id].content}"
                 for dep_id in item.depends_on
                 if dep_id in by_id and not is_terminal(by_id[dep_id].status)
             ]
@@ -353,9 +354,9 @@ def reconcile_plan(items: list[PlanItem]) -> list[tuple[PlanItem, TaskStatus]]:
 def describe_parent_changes(changes: list[tuple[PlanItem, TaskStatus]]) -> str:
     """Render the reply lines that tell the model which parents moved on their own."""
     lines = [
-        f"\nParent '{item.content}' was completed automatically: all its subtasks are done."
+        f"\nParent [{item.id}] '{item.content}' was completed automatically: all its subtasks are done."
         if status is TaskStatus.completed
-        else f"\nParent '{item.content}' was reopened: it has an open subtask."
+        else f"\nParent [{item.id}] '{item.content}' was reopened: it has an open subtask."
         for item, status in changes
     ]
     return "".join(lines)
@@ -536,6 +537,8 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             )
         if wanted("update_task_note"):
             self.add_function(self.update_task_note, name="update_task_note")
+        if wanted("update_plan"):
+            self.add_function(self.update_plan, name="update_plan")
         if wanted("add_subtask"):
             self.add_function(
                 self.add_subtask,
@@ -566,7 +569,10 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         return self._subtasks or status is not TaskStatus.blocked
 
     async def write_plan(
-        self, ctx: RunContext[AgentDepsT], items: list[PlanItem]
+        self,
+        ctx: RunContext[AgentDepsT],
+        items: list[PlanItem],
+        goal: str | None = None,
     ) -> str:
         """Create or replace the whole plan.
 
@@ -574,6 +580,8 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             ctx: Framework-provided run context.
             items: The complete ordered list of plan steps.
         """
+        if goal is not None and len(goal) > 300:
+            return "Goal exceeds 300 characters; shorten it. Plan not updated."
         new_items = [item.model_copy(deep=True) for item in items]
         existing = {item.id: item for item in await self._resolve(ctx).get_items()}
         for item in new_items:
@@ -590,13 +598,13 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
                 # Storing them would be a write the plan does not reflect: nothing reconciles
                 # dependencies without the subtask tools, and no view renders the hierarchy.
                 return (
-                    f"Plan not updated: step '{item.content}' sets parent_id/depends_on, which are "
+                    f"Plan not updated: step [{item.id}] '{item.content}' sets parent_id/depends_on, which are "
                     "only valid with subtasks enabled."
                 )
             if item.status is TaskStatus.blocked and not item.depends_on:
                 # Nothing would ever free it: reconciliation only touches steps that have
                 # dependencies, and `get_available_tasks` excludes `blocked`.
-                return f"Plan not updated: step '{item.content}' is blocked but depends on nothing."
+                return f"Plan not updated: step [{item.id}] '{item.content}' is blocked but depends on nothing."
         if self._subtasks:
             error = validate_hierarchy(new_items)
             if error is not None:
@@ -606,7 +614,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
                     new_items, item
                 ):
                     return (
-                        f"Plan not updated: step '{item.content}' is completed but has open "
+                        f"Plan not updated: step [{item.id}] '{item.content}' is completed but has open "
                         "subtasks. Leave the parent open -- it completes automatically when "
                         "its last subtask is done."
                     )
@@ -614,6 +622,8 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         # `write_plan` commits one bulk `set_items` instead of a write per step.
         parent_changes = reconcile_plan(new_items) if self._subtasks else []
         await self._resolve(ctx).set_items(new_items)
+        if goal is not None:
+            await self._resolve(ctx).update_meta(goal=goal)
         in_progress = sum(
             1 for item in new_items if item.status is TaskStatus.in_progress
         )
@@ -633,12 +643,34 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
 
     async def read_plan(self, ctx: RunContext[AgentDepsT]) -> str:
         """Read the current plan."""
-        items = await self._resolve(ctx).get_items()
+        store = self._resolve(ctx)
+        items = await store.get_items()
         if not items:
             return "No plan yet. Use write_plan to create one."
-        return (
-            f"{render_flat(items, subtasks=self._subtasks)}\n\n{render_summary(items)}"
+        meta = await store.get_meta()
+        context = (f"Goal: {meta.goal}\n" if meta.goal else "") + (
+            f"Plan note: {meta.note}\n" if meta.note else ""
         )
+        return f"{context}{render_flat(items, subtasks=self._subtasks)}\n\n{render_summary(items)}"
+
+    async def update_plan(
+        self,
+        ctx: RunContext[AgentDepsT],
+        goal: str | None = None,
+        note: str | None = None,
+    ) -> str:
+        """Update plan context; omit a field to preserve it or pass an empty string to clear it.
+
+        Args:
+            goal: Optional short statement of what the plan aims to accomplish.
+            note: Optional shared context, decisions or pointers.
+        """
+        if goal is not None and len(goal) > 300:
+            return "Goal exceeds 300 characters; shorten it."
+        if note is not None and len(note) > 1500:
+            return "Plan note exceeds 1500 characters; shorten it."
+        await self._resolve(ctx).update_meta(goal=goal, note=note)
+        return "Plan context updated."
 
     async def add_task(
         self,
@@ -713,7 +745,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             or is_blocked(items, item)
         ):
             return None
-        return f"Cannot block '{item.content}': every step it depends on is already resolved."
+        return f"Cannot block [{item.id}] '{item.content}': every step it depends on is already resolved."
 
     @staticmethod
     def _refuse_parent_status(
@@ -730,9 +762,9 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             remaining = open_subtasks(items, item)
             if not remaining:
                 return None
-            names = ", ".join(f"'{node.content}'" for node in remaining)
+            names = ", ".join(f"[{node.id}] '{node.content}'" for node in remaining)
             return (
-                f"Cannot complete '{item.content}': {len(remaining)} subtask(s) still open "
+                f"Cannot complete [{item.id}] '{item.content}': {len(remaining)} subtask(s) still open "
                 f"({names}). Complete or cancel them -- the parent then completes automatically."
             )
         if (
@@ -741,7 +773,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             and subtasks_done(items, item)
         ):
             return (
-                f"Cannot reopen '{item.content}': all its subtasks are done, so it would be "
+                f"Cannot reopen [{item.id}] '{item.content}': all its subtasks are done, so it would be "
                 "completed again. Reopen one of its subtasks or add one with add_subtask -- "
                 "the parent reopens with it."
             )
@@ -787,7 +819,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             and status is TaskStatus.in_progress
             and is_blocked(items, item)
         ):
-            return f"Cannot start '{item.content}': it has incomplete dependencies."
+            return f"Cannot start [{item.id}] '{item.content}': it has incomplete dependencies."
         if refusal := self._refuse_inert_block(items, item, status):
             return refusal
         if refusal := self._refuse_parent_status(items, item, status):
@@ -795,7 +827,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         await store.update_item(task_id, status=status)
         parent_changes = await self._reconcile(store)
         return (
-            f"Updated step '{item.content}' status to "
+            f"Updated step [{item.id}] '{item.content}' status to "
             f"'{await self._stored_status(store, task_id, status)}'."
             f"{describe_parent_changes(parent_changes)}"
         )
@@ -837,7 +869,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
                 and is_blocked(projected, item)
             ):
                 errors.append(
-                    f"Cannot start '{item.content}': it has incomplete dependencies."
+                    f"Cannot start [{item.id}] '{item.content}': it has incomplete dependencies."
                 )
                 continue
             if refusal := self._refuse_inert_block(projected, item, update.status):
@@ -890,7 +922,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             parent_changes = await self._reconcile(store)
         extra = f" and {subtasks_removed} subtask(s)" if subtasks_removed else ""
         return (
-            f"Removed step '{item.content}' (id: {task_id}){extra}."
+            f"Removed step [{item.id}] '{item.content}' (id: {task_id}){extra}."
             f"{describe_parent_changes(parent_changes)}"
         )
 
@@ -955,7 +987,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         if parent is None:
             return f"Parent step with id '{parent_id}' not found."
         if parent.status is TaskStatus.cancelled:
-            return f"Cannot add a subtask to '{parent.content}': it is cancelled."
+            return f"Cannot add a subtask to [{parent.id}] '{parent.content}': it is cancelled."
         item = await store.add_item(
             PlanItem(
                 content=content, active_form=active_form, parent_id=parent_id, note=note
@@ -1001,14 +1033,14 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             await store.update_item(
                 task_id, depends_on=new_depends_on, status=TaskStatus.blocked
             )
-            return f"Added dependency: '{item.content}' now depends on '{dependency.content}'. Step automatically blocked."
+            return f"Added dependency: [{item.id}] '{item.content}' now depends on [{dependency.id}] '{dependency.content}'. Step automatically blocked."
         await store.update_item(task_id, depends_on=new_depends_on)
         # A step already `blocked` keeps its status above, which leaves it blocked on a
         # prerequisite that may be terminal -- and so excluded from `get_available_tasks`
         # with nothing left to free it. Every other write reconciles; so does this one.
         parent_changes = await self._reconcile(store)
         return (
-            f"Added dependency: '{item.content}' now depends on '{dependency.content}'."
+            f"Added dependency: [{item.id}] '{item.content}' now depends on [{dependency.id}] '{dependency.content}'."
             f"{describe_parent_changes(parent_changes)}"
         )
 

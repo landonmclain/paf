@@ -71,6 +71,7 @@ from paf.clients import (
     UnknownImageError,
     notify_message,
     plan_items,
+    plan_metadata,
     prompt_with_images,
     task_frames,
 )
@@ -743,10 +744,13 @@ async def conversation_plan(
     session = await _get_session(conversation_id, agent)
     scoped = session.scoped_id(conversation_id) or conversation_id
     items = await _plan_snapshot(scoped)
+    meta = await plan_metadata(scoped)
     return {
         "conversation_id": conversation_id,
         "agent": agent,
         "items": items,
+        "goal": meta.goal,
+        "note": meta.note,
         "item_count": len(items),
     }
 
@@ -1353,10 +1357,13 @@ def _turn_frames(
             # mirror of server truth with zero client merge logic.
             try:
                 items = await _plan_snapshot(scoped_cid)
+                meta = await plan_metadata(scoped_cid)
             except Exception:  # noqa: BLE001 - a subscriber must never break the turn
                 log.warning("plan snapshot for %s failed", scoped_cid, exc_info=True)
                 return
-            out_q.put_nowait(("plan", {"items": items}))
+            out_q.put_nowait(
+                ("plan", {"items": items, "goal": meta.goal, "note": meta.note})
+            )
 
         # Observe the conversation's shared plan emitter (the SAME emitter the
         # agent's FilePlanStore writes through, via _registry). Any plan

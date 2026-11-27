@@ -208,7 +208,8 @@ class Planning(AbstractCapability[AgentDepsT]):
         """
         if not self.inject:
             return await handler(request_context)
-        items = await self.resolve_store(ctx).get_items()
+        store = self.resolve_store(ctx)
+        items = await store.get_items()
         if not items:
             return await handler(request_context)
         messages = request_context.messages
@@ -216,7 +217,13 @@ class Planning(AbstractCapability[AgentDepsT]):
         if isinstance(last, ModelRequest):
             marker = self._plan_marker_for(ctx)
             self._remove_previous_injection(messages, marker)
-            rendered = _reminder_text(render_plan(items, tree=self.enable_subtasks))
+            meta = await store.get_meta()
+            context = (f"Goal: {meta.goal}\n" if meta.goal else "") + (
+                f"Plan note: {meta.note}\n" if meta.note else ""
+            )
+            rendered = _reminder_text(
+                context + render_plan(items, tree=self.enable_subtasks)
+            )
             reminder = UserPromptPart(
                 content=[
                     "<plan-reminder>\n",

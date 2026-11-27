@@ -459,7 +459,7 @@ def test_tree_reminder_nests_subtasks_under_their_parent() -> None:
             "  1.1. [ ] [s1] Sketch schema",
             "  1.2. [ ] [s2] Review schema",
             "2. [ ] [build] Build",
-            "3. [!] [ship] Ship (waits on: Design)",
+            "3. [!] [ship] Ship (waits on: [design] Design)",
         ]
         listing = await toolset.read_plan(None)  # type: ignore[arg-type]
         assert "  1.1. [ ] [s1] Sketch schema" in listing
@@ -471,7 +471,7 @@ def test_tree_reminder_nests_subtasks_under_their_parent() -> None:
 def test_completing_parent_with_open_subtasks_is_refused() -> None:
     async def check(toolset: PlanningToolset, store: InMemoryPlanStore) -> None:
         reply = await toolset.update_task_status(None, "design", TaskStatus.completed)  # type: ignore[arg-type]
-        assert reply.startswith("Cannot complete 'Design'")
+        assert reply.startswith("Cannot complete [design] 'Design'")
         assert "'Sketch schema'" in reply and "'Review schema'" in reply
         assert (await _statuses(store))["design"] is TaskStatus.pending
 
@@ -485,7 +485,7 @@ def test_last_subtask_done_completes_parent_and_frees_dependents() -> None:
         assert (await _statuses(store))["design"] is TaskStatus.pending
 
         reply = await toolset.update_task_status(None, "s2", TaskStatus.completed)  # type: ignore[arg-type]
-        assert "Parent 'Design' was completed automatically" in reply
+        assert "Parent [design] 'Design' was completed automatically" in reply
         statuses = await _statuses(store)
         assert statuses["design"] is TaskStatus.completed
         # Ship waited on Design; the rollup resolves that dependency too.
@@ -501,8 +501,8 @@ def test_rollup_cascades_through_nested_parents() -> None:
         await _add(store, "mid", "Mid", "top")
         await _add(store, "leaf", "Leaf", "mid")
         reply = await toolset.update_task_status(None, "leaf", TaskStatus.completed)  # type: ignore[arg-type]
-        assert "Parent 'Mid' was completed automatically" in reply
-        assert "Parent 'Top' was completed automatically" in reply
+        assert "Parent [mid] 'Mid' was completed automatically" in reply
+        assert "Parent [top] 'Top' was completed automatically" in reply
         assert set((await _statuses(store)).values()) == {TaskStatus.completed}
 
     _scenario(body)
@@ -532,11 +532,11 @@ def test_reopening_a_subtask_reopens_parent_but_parent_alone_is_refused() -> Non
         refused = await toolset.update_task_status(
             None, "design", TaskStatus.in_progress
         )  # type: ignore[arg-type]
-        assert refused.startswith("Cannot reopen 'Design'")
+        assert refused.startswith("Cannot reopen [design] 'Design'")
         assert (await _statuses(store))["design"] is TaskStatus.completed
 
         reply = await toolset.update_task_status(None, "s2", TaskStatus.in_progress)  # type: ignore[arg-type]
-        assert "Parent 'Design' was reopened" in reply
+        assert "Parent [design] 'Design' was reopened" in reply
         statuses = await _statuses(store)
         assert statuses["design"] is TaskStatus.pending
         assert statuses["ship"] is TaskStatus.blocked  # its prerequisite is open again
@@ -549,12 +549,12 @@ def test_add_subtask_reopens_completed_parent_and_refuses_cancelled() -> None:
         for sid in ("s1", "s2"):
             await toolset.update_task_status(None, sid, TaskStatus.completed)  # type: ignore[arg-type]
         reply = await toolset.add_subtask(None, "design", "Write migration")  # type: ignore[arg-type]
-        assert "Parent 'Design' was reopened" in reply
+        assert "Parent [design] 'Design' was reopened" in reply
         assert (await _statuses(store))["design"] is TaskStatus.pending
 
         await toolset.update_task_status(None, "build", TaskStatus.cancelled)  # type: ignore[arg-type]
         refused = await toolset.add_subtask(None, "build", "Compile")  # type: ignore[arg-type]
-        assert refused == "Cannot add a subtask to 'Build': it is cancelled."
+        assert refused == "Cannot add a subtask to [build] 'Build': it is cancelled."
 
     _seeded(check)
 
@@ -571,7 +571,7 @@ def test_batch_validates_parent_completion_against_earlier_entries() -> None:
                     PlanStatusUpdate(task_id="design", status=TaskStatus.completed),
                 ],
             )
-        assert "Cannot complete 'Design'" in str(exc.value)
+        assert "Cannot complete [design] 'Design'" in str(exc.value)
         assert (await _statuses(store))["s1"] is TaskStatus.pending  # nothing applied
 
         reply = await toolset.update_task_statuses(
@@ -581,7 +581,7 @@ def test_batch_validates_parent_completion_against_earlier_entries() -> None:
                 PlanStatusUpdate(task_id="s2", status=TaskStatus.completed),
             ],
         )
-        assert "Parent 'Design' was completed automatically" in reply
+        assert "Parent [design] 'Design' was completed automatically" in reply
 
     _seeded(check)
 
@@ -596,7 +596,7 @@ def test_write_plan_nests_by_model_ids_and_rolls_up() -> None:
                 PlanItem(content="Child", parent_id="p1"),
             ],
         )
-        assert rejected.startswith("Plan not updated: step 'Parent' is completed")
+        assert rejected.startswith("Plan not updated: step [p1] 'Parent' is completed")
         assert await store.get_items() == []
 
         reply = await toolset.write_plan(
@@ -607,7 +607,7 @@ def test_write_plan_nests_by_model_ids_and_rolls_up() -> None:
             ],
         )
         assert "  1.1. [x] [" in reply  # echo shows the nesting
-        assert "Parent 'Parent' was completed automatically" in reply
+        assert "Parent [p1] 'Parent' was completed automatically" in reply
         assert (await store.get_item("p1")).status is TaskStatus.completed  # type: ignore[union-attr]
 
     _scenario(body)
@@ -617,7 +617,7 @@ def test_removing_last_open_subtask_completes_parent() -> None:
     async def check(toolset: PlanningToolset, store: InMemoryPlanStore) -> None:
         await toolset.update_task_status(None, "s1", TaskStatus.completed)  # type: ignore[arg-type]
         reply = await toolset.remove_task(None, "s2")  # type: ignore[arg-type]
-        assert "Parent 'Design' was completed automatically" in reply
+        assert "Parent [design] 'Design' was completed automatically" in reply
         assert (await _statuses(store))["design"] is TaskStatus.completed
 
     _seeded(check)
@@ -638,7 +638,7 @@ def test_parent_blocked_on_dependency_completes_once_it_resolves() -> None:
         assert (await _statuses(store))["par"] is TaskStatus.blocked
 
         reply = await toolset.update_task_status(None, "pre", TaskStatus.completed)  # type: ignore[arg-type]
-        assert "Parent 'Parent' was completed automatically" in reply
+        assert "Parent [par] 'Parent' was completed automatically" in reply
         assert (await _statuses(store))["par"] is TaskStatus.completed
 
     _scenario(body)

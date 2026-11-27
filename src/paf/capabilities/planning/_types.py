@@ -26,6 +26,13 @@ class TaskStatus(str, Enum):  # noqa: UP042 - str-Enum hybrid keeps statuses JSO
     blocked = "blocked"
 
 
+class PlanMeta(BaseModel):
+    """Optional context shared by the entire plan."""
+
+    goal: str = Field(default="", max_length=300)
+    note: str = Field(default="", max_length=1500)
+
+
 class PlanItem(BaseModel):
     """One step in the plan.
 

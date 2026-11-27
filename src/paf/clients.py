@@ -12,6 +12,7 @@ import logging
 from typing import Any
 
 from paf.capabilities.planning import FilePlanStore, PlanItem
+from paf.capabilities.planning._types import PlanMeta
 from paf.capabilities.visual import (
     Describer,
     UploadMeta,
@@ -41,6 +42,11 @@ def notify_message(run_id: str, detail: str) -> str:
 async def plan_items(scoped_cid: str) -> list[PlanItem]:
     """A conversation's current plan, from the store the Planning capability writes."""
     return await FilePlanStore(root=PLANS_DIR, conversation_id=scoped_cid).get_items()
+
+
+async def plan_metadata(scoped_cid: str) -> PlanMeta:
+    """A conversation's optional plan-wide context."""
+    return await FilePlanStore(root=PLANS_DIR, conversation_id=scoped_cid).get_meta()
 
 
 def task_frames(agent: str, scoped_cid: str) -> list[dict[str, Any]]:

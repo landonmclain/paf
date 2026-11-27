@@ -66,3 +66,40 @@ def test_planning_spec_rejects_removed_sqlite_backend():
 
     with pytest.raises(ValueError, match="Unknown planning backend"):
         Planning.from_spec(backend="sqlite")  # type: ignore[arg-type]
+
+
+def test_file_plan_metadata_survives_task_updates_and_restart(tmp_path):
+    async def run():
+        store = FilePlanStore(tmp_path)
+        item = await store.add_item(PlanItem(content="work"))
+        await store.update_meta(goal="Do work", note="Keep context")
+        await store.update_item(item.id, note="details")
+        await store.set_items(await store.get_items())
+        restored = FilePlanStore(tmp_path)
+        assert (await restored.get_meta()).goal == "Do work"
+        assert (await restored.get_meta()).note == "Keep context"
+        await restored.update_meta(goal="")
+        assert (await store.get_meta()).goal == ""
+        assert (await store.get_meta()).note == "Keep context"
+
+    asyncio.run(run())
+
+
+def test_plan_metadata_tool_and_events(tmp_path):
+    from paf.capabilities.planning import PlanEventEmitter, PlanEventType, Planning
+    from paf.capabilities.planning._toolset import PlanningToolset
+
+    async def run():
+        emitter = PlanEventEmitter()
+        events = []
+        emitter.on(PlanEventType.metadata_changed, events.append)
+        store = FilePlanStore(tmp_path, event_emitter=emitter)
+        toolset = PlanningToolset(Planning(store=store))
+        await toolset.write_plan(None, [PlanItem(content="work")], goal="Finish work")
+        await toolset.update_plan(None, note="Context")
+        assert "Goal: Finish work" in await toolset.read_plan(None)
+        assert "Plan note: Context" in await toolset.read_plan(None)
+        assert len(events) == 2
+        assert events[-1].meta.note == "Context"
+
+    asyncio.run(run())

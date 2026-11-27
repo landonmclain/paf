@@ -90,6 +90,9 @@ optionally with subtasks and dependencies.
 
 - `write_plan` replaces the plan, `read_plan` shows it.
 - `add_task`, `update_task_status`, `update_task_statuses`, `remove_task`.
+- `update_task_note` records short task-specific findings, including on subtasks.
+- `update_plan` sets or clears an optional overall goal and shared plan note.
+  A goal can be a short restatement of the request; unrelated tasks need no goal.
 - `add_subtask`, `set_dependency` and `get_available_tasks` for work with
   structure: a parent completes by itself when its last subtask does.
 
