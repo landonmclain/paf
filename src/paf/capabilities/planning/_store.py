@@ -69,6 +69,10 @@ class PlanStore(Protocol):
         """
         ...  # pragma: no cover
 
+    async def add_generated(self, item: PlanItem) -> PlanItem:
+        """Allocate an ID and add an item as one operation."""
+        ...
+
     async def update_item(
         self,
         item_id: str,
@@ -199,6 +203,7 @@ class InMemoryPlanStore:
     def __init__(self, *, event_emitter: PlanEventEmitter | None = None) -> None:
         self._items: list[PlanItem] = []
         self._meta = PlanMeta()
+        self._next_id = 1
         self._emitter = event_emitter
 
     async def get_meta(self) -> PlanMeta:
@@ -240,6 +245,14 @@ class InMemoryPlanStore:
         self._items.append(stored)
         await emit_created(self._emitter, stored)
         return _snapshot(stored)
+
+    async def add_generated(self, item: PlanItem) -> PlanItem:
+        existing = {entry.id for entry in self._items}
+        while f"task-{self._next_id}" in existing:
+            self._next_id += 1
+        item = item.model_copy(update={"id": f"task-{self._next_id}"})
+        self._next_id += 1
+        return await self.add_item(item)
 
     async def update_item(
         self,
@@ -328,10 +341,12 @@ class FilePlanStore:
         )
         return [PlanItem.model_validate(row) for row in rows]
 
-    def _save_sync(self, items: list[PlanItem]) -> None:
+    def _save_sync(self, items: list[PlanItem], *, next_id: int | None = None) -> None:
         old = self._storage.read(self.KIND, self._conversation_id)
         payload = dict(old) if isinstance(old, dict) else {}
         payload["items"] = [item.model_dump() for item in items]
+        if next_id is not None:
+            payload["next_task_id"] = next_id
         self._storage.write(
             self.KIND,
             self._conversation_id,
@@ -411,6 +426,21 @@ class FilePlanStore:
             self._save_sync(items)
             return stored
 
+    def _add_generated_sync(self, item: PlanItem) -> PlanItem:
+        with self._mutation_lock():
+            items = self._load_sync()
+            payload = self._storage.read(self.KIND, self._conversation_id)
+            next_id = (
+                int(payload.get("next_task_id", 1)) if isinstance(payload, dict) else 1
+            )
+            existing = {entry.id for entry in items}
+            while f"task-{next_id}" in existing:
+                next_id += 1
+            stored = item.model_copy(update={"id": f"task-{next_id}"})
+            items.append(stored)
+            self._save_sync(items, next_id=next_id + 1)
+            return stored
+
     def _update_item_sync(
         self, item_id: str, fields: dict[str, Any]
     ) -> tuple[PlanItem, PlanItem] | None:
@@ -458,6 +488,11 @@ class FilePlanStore:
     async def add_item(self, item: PlanItem) -> PlanItem:
         """Append `item` and return it."""
         stored = await anyio.to_thread.run_sync(self._add_item_sync, item)
+        await emit_created(self._emitter, stored)
+        return _snapshot(stored)
+
+    async def add_generated(self, item: PlanItem) -> PlanItem:
+        stored = await anyio.to_thread.run_sync(self._add_generated_sync, item)
         await emit_created(self._emitter, stored)
         return _snapshot(stored)
 

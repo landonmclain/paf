@@ -686,7 +686,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             content: The step description in imperative form.
             active_form: Optional present-continuous label, e.g. "Fix bug" -> "Fixing bug".
         """
-        item = await self._resolve(ctx).add_item(
+        item = await self._resolve(ctx).add_generated(
             PlanItem(content=content, active_form=active_form, note=note)
         )
         return f"Added step '{content}' with id: {item.id}"
@@ -988,7 +988,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             return f"Parent step with id '{parent_id}' not found."
         if parent.status is TaskStatus.cancelled:
             return f"Cannot add a subtask to [{parent.id}] '{parent.content}': it is cancelled."
-        item = await store.add_item(
+        item = await store.add_generated(
             PlanItem(
                 content=content, active_form=active_form, parent_id=parent_id, note=note
             )

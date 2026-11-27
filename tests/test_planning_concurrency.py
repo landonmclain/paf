@@ -24,6 +24,20 @@ def test_parallel_additions_across_store_instances(tmp_path):
     asyncio.run(run())
 
 
+def test_generated_ids_are_unique_and_not_reused(tmp_path):
+    async def run():
+        stores = [FilePlanStore(tmp_path, conversation_id="shared") for _ in range(24)]
+        results = await asyncio.gather(
+            *(store.add_generated(PlanItem(content="work")) for store in stores)
+        )
+        assert {item.id for item in results} == {f"task-{n}" for n in range(1, 25)}
+        await stores[0].remove_item("task-24")
+        reopened = FilePlanStore(tmp_path, conversation_id="shared")
+        assert (await reopened.add_generated(PlanItem(content="next"))).id == "task-25"
+
+    asyncio.run(run())
+
+
 def test_task_notes_round_trip_in_all_stores(tmp_path):
     async def run():
         stores = [
