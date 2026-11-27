@@ -113,8 +113,8 @@ def test_write_plan_id_echo_prevents_not_found() -> None:
                 [PlanItem(content="first"), PlanItem(content="second")],
             )
             assert "Plan updated: 2 step(s)" in reply
-            # The id-echo: some line is `1. [x] [<8-hex-id>] first`
-            echoed = re.findall(r"\[([0-9a-f]{8})\]", reply)
+            # PAF allocates and echoes the IDs used by later updates.
+            echoed = re.findall(r"\[(task-\d+)\]", reply)
             assert len(echoed) == 2, f"expected 2 echoed ids, got {echoed!r}"
             assert "not found" not in reply
 
@@ -419,6 +419,13 @@ def _seeded(fn):
 
     async def body():
         toolset, store = _subtask_toolset()
+        await store.set_items(
+            [
+                PlanItem(id="design", content="Design"),
+                PlanItem(id="build", content="Build"),
+                PlanItem(id="ship", content="Ship"),
+            ]
+        )
         await toolset.write_plan(
             None,  # type: ignore[arg-type]
             [
@@ -497,6 +504,7 @@ def test_last_subtask_done_completes_parent_and_frees_dependents() -> None:
 def test_rollup_cascades_through_nested_parents() -> None:
     async def body():
         toolset, store = _subtask_toolset()
+        await store.add_item(PlanItem(id="top", content="Top"))
         await toolset.write_plan(None, [PlanItem(id="top", content="Top")])  # type: ignore[arg-type]
         await _add(store, "mid", "Mid", "top")
         await _add(store, "leaf", "Leaf", "mid")
@@ -599,6 +607,7 @@ def test_write_plan_nests_by_model_ids_and_rolls_up() -> None:
         assert rejected.startswith("Plan not updated: step [p1] 'Parent' is completed")
         assert await store.get_items() == []
 
+        await store.add_item(PlanItem(id="p1", content="Parent"))
         reply = await toolset.write_plan(
             None,  # type: ignore[arg-type]
             [
@@ -626,6 +635,12 @@ def test_removing_last_open_subtask_completes_parent() -> None:
 def test_parent_blocked_on_dependency_completes_once_it_resolves() -> None:
     async def body():
         toolset, store = _subtask_toolset()
+        await store.set_items(
+            [
+                PlanItem(id="pre", content="Prerequisite"),
+                PlanItem(id="par", content="Parent"),
+            ]
+        )
         await toolset.write_plan(
             None,  # type: ignore[arg-type]
             [

@@ -38,6 +38,53 @@ def test_generated_ids_are_unique_and_not_reused(tmp_path):
     asyncio.run(run())
 
 
+def test_nested_plan_allocates_ids_and_links_children(tmp_path):
+    from paf.capabilities.planning import Planning
+    from paf.capabilities.planning._toolset import PlanningToolset
+
+    async def run():
+        store = FilePlanStore(tmp_path)
+        toolset = PlanningToolset(Planning(store=store, enable_subtasks=True))
+        reply = await toolset.write_plan(
+            None,
+            [
+                PlanItem(
+                    content="parent",
+                    subtasks=[PlanItem(content="first"), PlanItem(content="second")],
+                )
+            ],
+        )
+        items = await store.get_items()
+        assert [item.id for item in items] == ["task-1", "task-2", "task-3"]
+        assert [item.parent_id for item in items] == [None, "task-1", "task-1"]
+        assert all(f"[{item.id}]" in reply for item in items)
+        assert (await store.add_generated(PlanItem(content="next"))).id == "task-4"
+        rejected = await toolset.write_plan(
+            None, [PlanItem(id="invented", content="bad")]
+        )
+        assert "Unknown task IDs" in rejected
+        assert len(await store.get_items()) == 4
+        reply = await toolset.write_plan(
+            None,
+            [
+                PlanItem(
+                    id="task-1",
+                    content="parent revised",
+                    subtasks=[
+                        PlanItem(id="task-2", content="first"),
+                        PlanItem(content="new child"),
+                    ],
+                )
+            ],
+        )
+        items = await store.get_items()
+        assert [item.id for item in items] == ["task-1", "task-2", "task-5"]
+        assert items[2].parent_id == "task-1"
+        assert "[task-5]" in reply
+
+    asyncio.run(run())
+
+
 def test_task_notes_round_trip_in_all_stores(tmp_path):
     async def run():
         stores = [

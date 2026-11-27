@@ -89,6 +89,8 @@ On a long task the model keeps a plan: a list of tasks with statuses,
 optionally with subtasks and dependencies.
 
 - `write_plan` replaces the plan, `read_plan` shows it.
+- Nest new tasks under `subtasks` when creating a plan; PAF allocates task IDs.
+  Reuse existing IDs for tasks retained during a rewrite, and omit IDs for new tasks.
 - `add_task`, `update_task_status`, `update_task_statuses`, `remove_task`.
 - `update_task_note` records short task-specific findings, including on subtasks.
 - `update_plan` sets or clears an optional overall goal and shared plan note.

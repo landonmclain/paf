@@ -85,9 +85,8 @@ subtasks are involved.\
 """
 
 WRITE_PLAN_SUBTASKS_NOTE = """\
- To nest a step, set its `parent_id` to the parent's id. Within one call you may \
-give a new parent a short id of your own (e.g. "p1") for its subtasks to \
-reference. A completed step cannot have open subtasks, and a parent whose \
+ Nest new tasks using the `subtasks` list; IDs are assigned by the store. \
+For existing tasks, retain their IDs when rewriting the plan. A completed step cannot have open subtasks, and a parent whose \
 subtasks are all done is completed for you. Rewriting the plan without a step's \
 `parent_id` or `depends_on` drops that link.\
 """
@@ -582,7 +581,24 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         """
         if goal is not None and len(goal) > 300:
             return "Goal exceeds 300 characters; shorten it. Plan not updated."
-        new_items = [item.model_copy(deep=True) for item in items]
+        new_items: list[PlanItem] = []
+
+        def flatten(nodes: list[PlanItem], parent_id: str | None = None) -> None:
+            for node in nodes:
+                item = node.model_copy(deep=True)
+                children = item.subtasks
+                item.subtasks = []
+                if parent_id is not None:
+                    if item.parent_id is not None and item.parent_id != parent_id:
+                        raise ValueError("Nested task has a conflicting parent_id.")
+                    item.parent_id = parent_id
+                new_items.append(item)
+                flatten(children, item.id)
+
+        try:
+            flatten(items)
+        except ValueError as exc:
+            return f"Plan not updated: {exc}"
         existing = {item.id: item for item in await self._resolve(ctx).get_items()}
         for item in new_items:
             if item.id in existing and "note" not in item.model_fields_set:
@@ -621,7 +637,10 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         # Reconcile dependency blocks and parent rollups in memory before storing, so
         # `write_plan` commits one bulk `set_items` instead of a write per step.
         parent_changes = reconcile_plan(new_items) if self._subtasks else []
-        await self._resolve(ctx).set_items(new_items)
+        try:
+            new_items = await self._resolve(ctx).set_generated(new_items)
+        except ValueError as exc:
+            return f"Plan not updated: {exc}"
         if goal is not None:
             await self._resolve(ctx).update_meta(goal=goal)
         in_progress = sum(

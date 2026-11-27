@@ -55,6 +55,10 @@ class PlanStore(Protocol):
         """
         ...  # pragma: no cover
 
+    async def set_generated(self, items: list[PlanItem]) -> list[PlanItem]:
+        """Replace a plan while allocating IDs for new items."""
+        ...
+
     async def get_item(self, item_id: str) -> PlanItem | None:
         """Return the step with `item_id`, or `None`."""
         ...  # pragma: no cover
@@ -120,6 +124,38 @@ def apply_updates(
 def _snapshot(item: PlanItem) -> PlanItem:
     """Return an item detached from the store and other public values."""
     return item.model_copy(deep=True)
+
+
+def _assign_generated_ids(
+    items: list[PlanItem], existing: list[PlanItem], next_id: int
+) -> tuple[list[PlanItem], int]:
+    """Replace temporary IDs and internal references in deterministic order."""
+    existing_ids = {item.id for item in existing}
+    unknown = {
+        item.id for item in items if "id" in item.model_fields_set
+    } - existing_ids
+    if unknown:
+        raise ValueError(
+            f"Unknown task IDs: {', '.join(sorted(unknown))}. Omit IDs for new tasks."
+        )
+    used = existing_ids | {item.id for item in items if "id" in item.model_fields_set}
+    mapping: dict[str, str] = {}
+    result = [_snapshot(item) for item in items]
+    for item in result:
+        if "id" in item.model_fields_set:
+            continue
+        while f"task-{next_id}" in used:
+            next_id += 1
+        new_id = f"task-{next_id}"
+        mapping[item.id] = new_id
+        used.add(new_id)
+        item.id = new_id
+        next_id += 1
+    for item in result:
+        if item.parent_id in mapping:
+            item.parent_id = mapping[item.parent_id]
+        item.depends_on = [mapping.get(dep, dep) for dep in item.depends_on]
+    return result, next_id
 
 
 async def emit_created(emitter: PlanEventEmitter | None, item: PlanItem) -> None:
@@ -231,6 +267,13 @@ class InMemoryPlanStore:
     async def set_items(self, items: list[PlanItem]) -> None:
         """Replace the whole list with `items`."""
         self._items = [_snapshot(item) for item in items]
+
+    async def set_generated(self, items: list[PlanItem]) -> list[PlanItem]:
+        previous = self._items
+        result, self._next_id = _assign_generated_ids(items, previous, self._next_id)
+        self._items = result
+        await emit_set_items_diff(self._emitter, previous, result)
+        return [_snapshot(item) for item in result]
 
     async def get_item(self, item_id: str) -> PlanItem | None:
         """Return the step with `item_id`, or `None`."""
@@ -395,6 +438,19 @@ class FilePlanStore:
         with self._mutation_lock():
             self._save_sync([_snapshot(item) for item in items])
 
+    def _set_generated_sync(
+        self, items: list[PlanItem]
+    ) -> tuple[list[PlanItem], list[PlanItem]]:
+        with self._mutation_lock():
+            previous = self._load_sync()
+            payload = self._storage.read(self.KIND, self._conversation_id)
+            next_id = (
+                int(payload.get("next_task_id", 1)) if isinstance(payload, dict) else 1
+            )
+            result, next_id = _assign_generated_ids(items, previous, next_id)
+            self._save_sync(result, next_id=next_id)
+            return previous, result
+
     @contextmanager
     def _mutation_lock(self) -> Iterator[None]:
         """Serialize file mutations across instances and local processes."""
@@ -480,6 +536,13 @@ class FilePlanStore:
         previous = await self.get_items() if self._emitter is not None else []
         await anyio.to_thread.run_sync(self._set_items_sync, list(items))
         await emit_set_items_diff(self._emitter, previous, list(items))
+
+    async def set_generated(self, items: list[PlanItem]) -> list[PlanItem]:
+        previous, result = await anyio.to_thread.run_sync(
+            self._set_generated_sync, items
+        )
+        await emit_set_items_diff(self._emitter, previous, result)
+        return [_snapshot(item) for item in result]
 
     async def get_item(self, item_id: str) -> PlanItem | None:
         """Return the step with `item_id`, or `None`."""

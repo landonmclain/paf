@@ -36,12 +36,11 @@ class PlanMeta(BaseModel):
 class PlanItem(BaseModel):
     """One step in the plan.
 
-    Used both as the `write_plan` input and as the stored item. `id` is
-    auto-generated when omitted, so the model can create a plan without ids and
-    reference existing steps by id when restructuring.
+    Used both as the `write_plan` input and as the stored item. Omit `id` for
+    new steps; include an existing ID to retain a step when restructuring.
 
     Attributes:
-        id: Stable identifier (auto-generated 8-char hex string).
+        id: Stable identifier assigned by the store.
         content: Imperative description of the step, e.g. `Add the database migration`.
         status: Current status of this step.
         active_form: Optional present-continuous label shown while the step runs,
@@ -52,7 +51,7 @@ class PlanItem(BaseModel):
 
     id: str = Field(
         default_factory=lambda: uuid4().hex[:8],
-        description="Step id. Auto-generated if omitted.",
+        description="Existing step ID when rewriting; omit for a new step.",
     )
     content: str = Field(
         description='Imperative description of the step, e.g. "Add the database migration".'
@@ -77,6 +76,11 @@ class PlanItem(BaseModel):
         default="",
         max_length=600,
         description="Short task context or a pointer to details.",
+    )
+    subtasks: list[PlanItem] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Optional nested subtasks when writing a plan.",
     )
 
 
