@@ -89,7 +89,9 @@ def test_turn_frames_emits_plan_snapshot_on_mutation_and_unsubscribes() -> None:
     frames = sse._turn_frames(sess, "hi", "conv-1", _FakeRequest())  # type: ignore[attr-defined]
 
     plan_frame = {
-        "items": [{"id": "c5b38e0a", "content": "step one", "status": "in_progress"}]
+        "items": [{"id": "c5b38e0a", "content": "step one", "status": "in_progress"}],
+        "goal": "A goal",
+        "note": "Context",
     }
 
     async def _drive():
@@ -99,7 +101,7 @@ def test_turn_frames_emits_plan_snapshot_on_mutation_and_unsubscribes() -> None:
         # 2. Fire a plan mutation on the shared emitter (the agent's store does
         #    this in production). The SSE listener must push a snapshot frame.
         with mock.patch.object(
-            sse, "_plan_snapshot", new=mock.AsyncMock(return_value=plan_frame["items"])
+            sse, "_plan_snapshot", new=mock.AsyncMock(return_value=plan_frame)
         ):
             emitter = get_plan_emitter("conv-1")
             await emitter.emit_plan(
@@ -114,6 +116,8 @@ def test_turn_frames_emits_plan_snapshot_on_mutation_and_unsubscribes() -> None:
         assert "event: plan" in second
         assert "c5b38e0a" in second
         assert "in_progress" in second
+        assert "A goal" in second
+        assert "Context" in second
         # 3. Tear down; the emitter subscription must be removed.
         await frames.aclose()
         # A subsequent same emitter must no longer call back into this stream.
@@ -147,6 +151,46 @@ def test_turn_frames_no_plan_frame_without_mutation() -> None:
         )
 
     asyncio.run(_drive())
+
+
+def test_metadata_only_change_emits_empty_plan_snapshot() -> None:
+    clear_plan_emitters()
+    block_on = asyncio.Event()
+    frames = sse._turn_frames(_fake_session(block_on), "hi", "conv-1", _FakeRequest())
+
+    async def drive():
+        await anext(frames)
+        snapshot = {"items": [], "goal": "Updated goal", "note": ""}
+        with mock.patch.object(
+            sse, "_plan_snapshot", new=mock.AsyncMock(return_value=snapshot)
+        ):
+            await get_plan_emitter("conv-1").emit_plan(
+                PlanEvent(event_type=PlanEventType.metadata_changed)
+            )
+            frame = await asyncio.wait_for(anext(frames), timeout=2)
+        assert '"items":[]' in frame.replace(" ", "")
+        assert "Updated goal" in frame
+        await frames.aclose()
+
+    asyncio.run(drive())
+
+
+def test_snapshot_reads_items_and_metadata_from_one_version(tmp_path) -> None:
+    from paf.capabilities.planning import FilePlanStore
+
+    async def drive():
+        store = FilePlanStore(tmp_path)
+        await store.add_item(PlanItem(id="one", content="First"))
+        await store.update_meta(goal="First goal")
+        with mock.patch.object(
+            store._storage, "read", wraps=store._storage.read
+        ) as read:
+            items, meta = await store.get_snapshot()
+        assert read.call_count == 1
+        assert items[0].id == "one"
+        assert meta.goal == "First goal"
+
+    asyncio.run(drive())
 
 
 def test_serialize_plan_items_shape() -> None:
@@ -201,13 +245,14 @@ def test_rest_endpoint_returns_authoritative_snapshot() -> None:
                 sse, "_get_session", new=mock.AsyncMock(return_value=_Sess())
             ),
             mock.patch.object(
-                sse, "_plan_snapshot", new=mock.AsyncMock(return_value=payload["items"])
-            ),
-            mock.patch.object(
                 sse,
-                "plan_metadata",
+                "_plan_snapshot",
                 new=mock.AsyncMock(
-                    return_value=mock.Mock(goal="The goal", note="Context")
+                    return_value={
+                        "items": payload["items"],
+                        "goal": "The goal",
+                        "note": "Context",
+                    }
                 ),
             ),
         ):

@@ -70,8 +70,7 @@ from paf.capabilities.visual import (
 from paf.clients import (
     UnknownImageError,
     notify_message,
-    plan_items,
-    plan_metadata,
+    plan_snapshot,
     prompt_with_images,
     task_frames,
 )
@@ -639,14 +638,15 @@ def _serialize_plan_items(items: list[Any]) -> list[dict[str, Any]]:
     ]
 
 
-async def _plan_snapshot(scoped_cid: str) -> list[dict[str, Any]]:
+async def _plan_snapshot(scoped_cid: str) -> dict[str, Any]:
     """Read the authoritative plan for a scoped conversation id.
 
     Uses the SAME FilePlanStore seam as the agent's producer (same root +
     scoped cid + shared emitter key), so this endpoint and the agent's writes
     can never point at different files. Returns empty list when no plan exists.
     """
-    return _serialize_plan_items(await plan_items(scoped_cid))
+    items, meta = await plan_snapshot(scoped_cid)
+    return {"items": _serialize_plan_items(items), "goal": meta.goal, "note": meta.note}
 
 
 def _serialize_history(msgs: list[Any]) -> list[dict[str, Any]]:
@@ -743,15 +743,12 @@ async def conversation_plan(
     """
     session = await _get_session(conversation_id, agent)
     scoped = session.scoped_id(conversation_id) or conversation_id
-    items = await _plan_snapshot(scoped)
-    meta = await plan_metadata(scoped)
+    snapshot = await _plan_snapshot(scoped)
     return {
         "conversation_id": conversation_id,
         "agent": agent,
-        "items": items,
-        "goal": meta.goal,
-        "note": meta.note,
-        "item_count": len(items),
+        **snapshot,
+        "item_count": len(snapshot["items"]),
     }
 
 
@@ -1356,14 +1353,11 @@ def _turn_frames(
             # against dropped/out-of-order frames; the panel is always a direct
             # mirror of server truth with zero client merge logic.
             try:
-                items = await _plan_snapshot(scoped_cid)
-                meta = await plan_metadata(scoped_cid)
+                snapshot = await _plan_snapshot(scoped_cid)
             except Exception:  # noqa: BLE001 - a subscriber must never break the turn
                 log.warning("plan snapshot for %s failed", scoped_cid, exc_info=True)
                 return
-            out_q.put_nowait(
-                ("plan", {"items": items, "goal": meta.goal, "note": meta.note})
-            )
+            out_q.put_nowait(("plan", snapshot))
 
         # Observe the conversation's shared plan emitter (the SAME emitter the
         # agent's FilePlanStore writes through, via _registry). Any plan

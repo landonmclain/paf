@@ -44,9 +44,11 @@ async def plan_items(scoped_cid: str) -> list[PlanItem]:
     return await FilePlanStore(root=PLANS_DIR, conversation_id=scoped_cid).get_items()
 
 
-async def plan_metadata(scoped_cid: str) -> PlanMeta:
-    """A conversation's optional plan-wide context."""
-    return await FilePlanStore(root=PLANS_DIR, conversation_id=scoped_cid).get_meta()
+async def plan_snapshot(scoped_cid: str) -> tuple[list[PlanItem], PlanMeta]:
+    """A conversation's plan and context from one stored version."""
+    return await FilePlanStore(
+        root=PLANS_DIR, conversation_id=scoped_cid
+    ).get_snapshot()
 
 
 def task_frames(agent: str, scoped_cid: str) -> list[dict[str, Any]]:

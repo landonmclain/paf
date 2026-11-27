@@ -402,6 +402,21 @@ class FilePlanStore:
             payload.get("meta", {}) if isinstance(payload, dict) else {}
         )
 
+    def _get_snapshot_sync(self) -> tuple[list[PlanItem], PlanMeta]:
+        """Decode items and metadata from one atomic storage read."""
+        payload = self._storage.read(self.KIND, self._conversation_id)
+        if isinstance(payload, dict):
+            rows = payload.get("items", [])
+            meta = PlanMeta.model_validate(payload.get("meta", {}))
+        else:
+            rows = cast(list[Any], payload or [])
+            meta = PlanMeta()
+        return [PlanItem.model_validate(row) for row in rows], meta
+
+    async def get_snapshot(self) -> tuple[list[PlanItem], PlanMeta]:
+        """Return the plan items and metadata from the same stored version."""
+        return await anyio.to_thread.run_sync(self._get_snapshot_sync)
+
     def _update_meta_sync(self, goal: str | None, note: str | None) -> PlanMeta:
         with self._mutation_lock():
             payload = self._storage.read(self.KIND, self._conversation_id)
