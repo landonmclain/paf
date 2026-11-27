@@ -165,7 +165,7 @@ def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
         by_id = {item.id: item for item in items}
         lines = []
         for item, number, depth in walk_tree(items):
-            line = f"{'  ' * depth}{number}. {status_icon(item.status)} {item.content}"
+            line = f"{'  ' * depth}{number}. {status_icon(item.status)} [{item.id}] {item.content}"
             waiting = [
                 by_id[dep_id].content
                 for dep_id in item.depends_on
@@ -176,7 +176,7 @@ def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
             lines.append(line)
     else:
         lines = [
-            f"{index}. {status_icon(item.status)} {item.content}"
+            f"{index}. {status_icon(item.status)} [{item.id}] {item.content}"
             for index, item in enumerate(items, 1)
         ]
     completed = sum(1 for item in items if item.status is TaskStatus.completed)

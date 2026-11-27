@@ -455,11 +455,11 @@ def test_tree_reminder_nests_subtasks_under_their_parent() -> None:
 
         text = render_plan(await store.get_items(), tree=True)
         assert text.splitlines()[:5] == [
-            "1. [ ] Design",
-            "  1.1. [ ] Sketch schema",
-            "  1.2. [ ] Review schema",
-            "2. [ ] Build",
-            "3. [!] Ship (waits on: Design)",
+            "1. [ ] [design] Design",
+            "  1.1. [ ] [s1] Sketch schema",
+            "  1.2. [ ] [s2] Review schema",
+            "2. [ ] [build] Build",
+            "3. [!] [ship] Ship (waits on: Design)",
         ]
         listing = await toolset.read_plan(None)  # type: ignore[arg-type]
         assert "  1.1. [ ] [s1] Sketch schema" in listing

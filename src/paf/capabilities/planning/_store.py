@@ -7,11 +7,14 @@ data/plans/<conversation_id>/plan.json.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 
@@ -501,6 +504,7 @@ class FilePlanStore:
         # dropped in (tests / future SQLite) via `storage`.
         self._storage = storage if storage is not None else FlatFileStorage(Path(root))
         self._emitter = event_emitter
+        self._fallback_lock = threading.Lock()
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"FilePlanStore(conversation_id={self._conversation_id!r})"
@@ -529,40 +533,62 @@ class FilePlanStore:
         return [_snapshot(item) for item in self._load_sync()]
 
     def _set_items_sync(self, items: list[PlanItem]) -> None:
-        self._save_sync([_snapshot(item) for item in items])
+        with self._mutation_lock():
+            self._save_sync([_snapshot(item) for item in items])
+
+    @contextmanager
+    def _mutation_lock(self) -> Iterator[None]:
+        """Serialize file mutations across instances and local processes."""
+        if not isinstance(self._storage, FlatFileStorage):
+            # Custom storage must provide its own concurrency guarantees.
+            with self._fallback_lock:
+                yield
+            return
+        path = self._storage._path_for(self.KIND, self._conversation_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
 
     def _get_item_sync(self, item_id: str) -> PlanItem | None:
         item = next((i for i in self._load_sync() if i.id == item_id), None)
         return None if item is None else _snapshot(item)
 
     def _add_item_sync(self, item: PlanItem) -> PlanItem:
-        items = self._load_sync()
-        if any(existing.id == item.id for existing in items):
-            raise ValueError(f"A step with id {item.id!r} is already in this plan.")
-        stored = _snapshot(item)
-        items.append(stored)
-        self._save_sync(items)
-        return stored
+        with self._mutation_lock():
+            items = self._load_sync()
+            if any(existing.id == item.id for existing in items):
+                raise ValueError(f"A step with id {item.id!r} is already in this plan.")
+            stored = _snapshot(item)
+            items.append(stored)
+            self._save_sync(items)
+            return stored
 
-    def _write_item_sync(self, item: PlanItem) -> None:
-        items = self._load_sync()
-        for index, existing in enumerate(items):
-            if existing.id == item.id:
-                items[index] = _snapshot(item)
-                self._save_sync(items)
-                return
-        # not present -> treat as append (mirrors graceful update semantics)
-        items.append(_snapshot(item))
-        self._save_sync(items)
+    def _update_item_sync(
+        self, item_id: str, fields: dict[str, Any]
+    ) -> tuple[PlanItem, PlanItem] | None:
+        with self._mutation_lock():
+            items = self._load_sync()
+            item = next((i for i in items if i.id == item_id), None)
+            if item is None:
+                return None
+            previous = _snapshot(item)
+            apply_updates(item, **fields)
+            self._save_sync(items)
+            return previous, _snapshot(item)
 
     def _remove_item_sync(self, item_id: str) -> bool:
-        items = self._load_sync()
-        for index, existing in enumerate(items):
-            if existing.id == item_id:
-                del items[index]
-                self._save_sync(items)
-                return True
-        return False
+        with self._mutation_lock():
+            items = self._load_sync()
+            for index, existing in enumerate(items):
+                if existing.id == item_id:
+                    del items[index]
+                    self._save_sync(items)
+                    return True
+            return False
 
     # --- async PlanStore protocol ------------------------------------------
 
@@ -602,19 +628,20 @@ class FilePlanStore:
         depends_on: list[str] | None = None,
     ) -> PlanItem | None:
         """Apply the non-`None` fields to `item_id`; return the updated step or `None`."""
-        item = await self.get_item(item_id)
-        if item is None:
-            return None
-        previous = item.model_copy() if self._emitter is not None else None
-        apply_updates(
-            item,
-            content=content,
-            status=status,
-            active_form=active_form,
-            parent_id=parent_id,
-            depends_on=depends_on,
+        result = await anyio.to_thread.run_sync(
+            self._update_item_sync,
+            item_id,
+            dict(
+                content=content,
+                status=status,
+                active_form=active_form,
+                parent_id=parent_id,
+                depends_on=depends_on,
+            ),
         )
-        await anyio.to_thread.run_sync(self._write_item_sync, item)
+        if result is None:
+            return None
+        previous, item = result
         await emit_mutation(self._emitter, item, previous)
         return _snapshot(item)
 
