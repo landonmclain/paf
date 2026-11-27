@@ -76,7 +76,7 @@ class Planning(AbstractCapability[AgentDepsT]):
 
     By default the plan lives in memory for the duration of a single run (a
     fresh, isolated plan per run). Pass a `store` (or `store_resolver`) to
-    persist it -- e.g. `SqlitePlanStore` or `FilePlanStore`.
+    persist it -- e.g. `FilePlanStore`.
 
     ```python
     from pydantic_ai import Agent
@@ -282,9 +282,7 @@ class Planning(AbstractCapability[AgentDepsT]):
     def from_spec(
         cls,
         *,
-        backend: Literal["memory", "sqlite"] = "memory",
-        database: str = ".agent-plan.db",
-        session: str = "default",
+        backend: Literal["memory"] = "memory",
         enable_subtasks: bool = False,
         inject: bool = True,
         guidance: str | None = None,
@@ -292,23 +290,11 @@ class Planning(AbstractCapability[AgentDepsT]):
         tools: list[str] | None = None,
     ) -> Planning[AgentDepsT]:
         """Construct a `Planning` capability from serializable options."""
-        if backend != "sqlite" and database != ".agent-plan.db":
-            raise ValueError('database is only valid with backend="sqlite"')
-        if backend == "memory":
-            store: PlanStore | None = None
-        elif backend == "sqlite":
-            from paf.capabilities.planning._store import SqlitePlanStore
-
-            store = SqlitePlanStore(database, session=session)
-        else:
-            # `backend` is a `Literal`, but this is the deserialization entry point: the value
-            # arrives from a YAML or JSON spec, where nothing has checked it. Falling through
-            # to SQLite would silently write `postgres` plans to `.agent-plan.db`.
+        if backend != "memory":
             raise ValueError(
-                f"Unknown planning backend {backend!r}; expected 'memory' or 'sqlite'."
+                f"Unknown planning backend {backend!r}; expected 'memory'."
             )
         return cls(
-            store=store,
             enable_subtasks=enable_subtasks,
             inject=inject,
             guidance=guidance,

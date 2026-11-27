@@ -1,6 +1,6 @@
 """paf-owned plan store protocol (originally copied from pydantic-ai-harness, MIT).
 
-PlanStore protocol plus InMemoryPlanStore and SqlitePlanStore. paf adds a
+PlanStore protocol plus InMemoryPlanStore and a
 flat-file FilePlanStore so plans are inspectable/diffable JSON under
 data/plans/<conversation_id>/plan.json.
 """
@@ -8,10 +8,7 @@ data/plans/<conversation_id>/plan.json.
 from __future__ import annotations
 
 import fcntl
-import json
 import os
-import re
-import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,8 +20,6 @@ import anyio.to_thread
 from paf.capabilities._storage import FlatFileStorage, StorageService
 from paf.capabilities.planning._events import PlanEvent, PlanEventEmitter, PlanEventType
 from paf.capabilities.planning._types import PlanItem, TaskStatus
-
-_VALID_TABLE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 
 
 @runtime_checkable
@@ -73,6 +68,7 @@ class PlanStore(Protocol):
         active_form: str | None = None,
         parent_id: str | None = None,
         depends_on: list[str] | None = None,
+        note: str | None = None,
     ) -> PlanItem | None:
         """Apply the non-`None` fields to `item_id`; return the updated step or `None`."""
         ...  # pragma: no cover
@@ -80,12 +76,6 @@ class PlanStore(Protocol):
     async def remove_item(self, item_id: str) -> bool:
         """Delete `item_id`; return whether it existed."""
         ...  # pragma: no cover
-
-
-def validate_table_name(table: str) -> None:
-    """Reject a table name that is not a safe bare SQL identifier."""
-    if not _VALID_TABLE_RE.fullmatch(table):
-        raise ValueError(f"invalid table name: {table!r}")
 
 
 def apply_updates(
@@ -96,6 +86,7 @@ def apply_updates(
     active_form: str | None,
     parent_id: str | None,
     depends_on: list[str] | None,
+    note: str | None = None,
 ) -> None:
     """Mutate `item` in place with each non-`None` field."""
     if content is not None:
@@ -108,6 +99,8 @@ def apply_updates(
         item.parent_id = parent_id
     if depends_on is not None:
         item.depends_on = list(depends_on)
+    if note is not None:
+        item.note = note
 
 
 def _snapshot(item: PlanItem) -> PlanItem:
@@ -228,6 +221,7 @@ class InMemoryPlanStore:
         active_form: str | None = None,
         parent_id: str | None = None,
         depends_on: list[str] | None = None,
+        note: str | None = None,
     ) -> PlanItem | None:
         """Apply the non-`None` fields to `item_id`; return the updated step or `None`."""
         item = next((item for item in self._items if item.id == item_id), None)
@@ -241,6 +235,7 @@ class InMemoryPlanStore:
             active_form=active_form,
             parent_id=parent_id,
             depends_on=depends_on,
+            note=note,
         )
         await emit_mutation(self._emitter, item, previous)
         return _snapshot(item)
@@ -255,224 +250,6 @@ class InMemoryPlanStore:
         return False
 
 
-class SqlitePlanStore:
-    """SQLite-backed plan storage, scoped to a `session` for multi-tenancy.
-
-    `:memory:` is not supported because this store opens and closes a connection
-    for each operation. Use `InMemoryPlanStore` for ephemeral plans, or a
-    file-backed SQLite database for persistence.
-
-    Each blocking `sqlite3` call runs on a worker thread under a lock, so any
-    single operation is safe. The read-modify-write ops (`update_item`,
-    `remove_item`) span two locked calls, though, so concurrent writers on the
-    same session can still race (last-write-wins). Drive one session from one
-    task, or use `set_items` for atomic whole-plan writes.
-    """
-
-    def __init__(
-        self,
-        database: str = ".agent-plan.db",
-        *,
-        session: str = "default",
-        table: str = "plan_items",
-        event_emitter: PlanEventEmitter | None = None,
-    ) -> None:
-        validate_table_name(table)
-        if database == ":memory:":
-            raise ValueError(
-                "SqlitePlanStore does not support ':memory:'; use InMemoryPlanStore or a file-backed database."
-            )
-        self._database = database
-        self._session = session
-        self._table = table
-        self._emitter = event_emitter
-        self._lock = threading.Lock()
-        self._ready = False
-
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._database)
-        if not self._ready:
-            connection.execute(
-                f"CREATE TABLE IF NOT EXISTS {self._table} ("
-                "session TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, "
-                "content TEXT NOT NULL, status TEXT NOT NULL, active_form TEXT NOT NULL, "
-                "parent_id TEXT, depends_on TEXT NOT NULL, PRIMARY KEY (session, id))"
-            )
-            connection.commit()
-            self._ready = True
-        return connection
-
-    def _row_to_item(self, row: tuple[object, ...]) -> PlanItem:
-        return PlanItem(
-            id=str(row[0]),
-            content=str(row[1]),
-            status=TaskStatus(str(row[2])),
-            active_form=str(row[3]),
-            parent_id=None if row[4] is None else str(row[4]),
-            depends_on=list(json.loads(str(row[5]))),
-        )
-
-    def _insert_params(self, seq: int, item: PlanItem) -> tuple[object, ...]:
-        return (
-            self._session,
-            seq,
-            item.id,
-            item.content,
-            item.status.value,
-            item.active_form,
-            item.parent_id,
-            json.dumps(item.depends_on),
-        )
-
-    def _get_items_sync(self) -> list[PlanItem]:
-        with self._lock:
-            connection = self._connect()
-            try:
-                rows = connection.execute(
-                    f"SELECT id, content, status, active_form, parent_id, depends_on "
-                    f"FROM {self._table} WHERE session = ? ORDER BY seq",
-                    (self._session,),
-                ).fetchall()
-            finally:
-                connection.close()
-        return [self._row_to_item(row) for row in rows]
-
-    def _set_items_sync(self, items: list[PlanItem]) -> None:
-        with self._lock:
-            connection = self._connect()
-            try:
-                connection.execute(
-                    f"DELETE FROM {self._table} WHERE session = ?", (self._session,)
-                )
-                connection.executemany(
-                    f"INSERT INTO {self._table} "
-                    "(session, seq, id, content, status, active_form, parent_id, depends_on) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    [self._insert_params(seq, item) for seq, item in enumerate(items)],
-                )
-                connection.commit()
-            finally:
-                connection.close()
-
-    def _add_item_sync(self, item: PlanItem) -> None:
-        with self._lock:
-            connection = self._connect()
-            try:
-                next_seq = connection.execute(
-                    f"SELECT COALESCE(MAX(seq) + 1, 0) FROM {self._table} WHERE session = ?",
-                    (self._session,),
-                ).fetchone()[0]
-                connection.execute(
-                    f"INSERT INTO {self._table} "
-                    "(session, seq, id, content, status, active_form, parent_id, depends_on) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    self._insert_params(int(next_seq), item),
-                )
-                connection.commit()
-            finally:
-                connection.close()
-
-    def _get_item_sync(self, item_id: str) -> PlanItem | None:
-        with self._lock:
-            connection = self._connect()
-            try:
-                row = connection.execute(
-                    f"SELECT id, content, status, active_form, parent_id, depends_on "
-                    f"FROM {self._table} WHERE session = ? AND id = ?",
-                    (self._session, item_id),
-                ).fetchone()
-            finally:
-                connection.close()
-        return None if row is None else self._row_to_item(row)
-
-    def _write_item_sync(self, item: PlanItem) -> None:
-        with self._lock:
-            connection = self._connect()
-            try:
-                connection.execute(
-                    f"UPDATE {self._table} SET content = ?, status = ?, active_form = ?, "
-                    "parent_id = ?, depends_on = ? WHERE session = ? AND id = ?",
-                    (
-                        item.content,
-                        item.status.value,
-                        item.active_form,
-                        item.parent_id,
-                        json.dumps(item.depends_on),
-                        self._session,
-                        item.id,
-                    ),
-                )
-                connection.commit()
-            finally:
-                connection.close()
-
-    def _remove_item_sync(self, item_id: str) -> bool:
-        with self._lock:
-            connection = self._connect()
-            try:
-                cursor = connection.execute(
-                    f"DELETE FROM {self._table} WHERE session = ? AND id = ?",
-                    (self._session, item_id),
-                )
-                connection.commit()
-                return cursor.rowcount > 0
-            finally:
-                connection.close()
-
-    async def get_items(self) -> list[PlanItem]:
-        """Return every step for this session in insertion order."""
-        return await anyio.to_thread.run_sync(self._get_items_sync)
-
-    async def set_items(self, items: list[PlanItem]) -> None:
-        """Replace the whole list for this session with `items`."""
-        await anyio.to_thread.run_sync(self._set_items_sync, list(items))
-
-    async def get_item(self, item_id: str) -> PlanItem | None:
-        """Return the step with `item_id`, or `None`."""
-        return await anyio.to_thread.run_sync(self._get_item_sync, item_id)
-
-    async def add_item(self, item: PlanItem) -> PlanItem:
-        """Append `item` and return it."""
-        await anyio.to_thread.run_sync(self._add_item_sync, item)
-        await emit_created(self._emitter, item)
-        return item
-
-    async def update_item(
-        self,
-        item_id: str,
-        *,
-        content: str | None = None,
-        status: TaskStatus | None = None,
-        active_form: str | None = None,
-        parent_id: str | None = None,
-        depends_on: list[str] | None = None,
-    ) -> PlanItem | None:
-        """Apply the non-`None` fields to `item_id`; return the updated step or `None`."""
-        item = await self.get_item(item_id)
-        if item is None:
-            return None
-        previous = item.model_copy() if self._emitter is not None else None
-        apply_updates(
-            item,
-            content=content,
-            status=status,
-            active_form=active_form,
-            parent_id=parent_id,
-            depends_on=depends_on,
-        )
-        await anyio.to_thread.run_sync(self._write_item_sync, item)
-        await emit_mutation(self._emitter, item, previous)
-        return item
-
-    async def remove_item(self, item_id: str) -> bool:
-        """Delete `item_id`; return whether it existed."""
-        removed = await self.get_item(item_id) if self._emitter is not None else None
-        existed = await anyio.to_thread.run_sync(self._remove_item_sync, item_id)
-        if existed and removed is not None:
-            await emit_deleted(self._emitter, removed)
-        return existed
-
-
 class FilePlanStore:
     """Flat-file plan storage: one pretty-printed JSON per conversation.
 
@@ -484,7 +261,7 @@ class FilePlanStore:
     toolset.
 
     Implements the same ``PlanStore`` protocol and ``PlanEventEmitter`` support
-    as ``InMemoryPlanStore``/``SqlitePlanStore``. Each blocking ``FlatFileStorage``
+    as ``InMemoryPlanStore``. Each blocking ``FlatFileStorage``
     read/write runs on a worker thread under ``anyio.to_thread``.
     """
 
@@ -626,6 +403,7 @@ class FilePlanStore:
         active_form: str | None = None,
         parent_id: str | None = None,
         depends_on: list[str] | None = None,
+        note: str | None = None,
     ) -> PlanItem | None:
         """Apply the non-`None` fields to `item_id`; return the updated step or `None`."""
         result = await anyio.to_thread.run_sync(
@@ -637,6 +415,7 @@ class FilePlanStore:
                 active_form=active_form,
                 parent_id=parent_id,
                 depends_on=depends_on,
+                note=note,
             ),
         )
         if result is None:

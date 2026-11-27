@@ -66,6 +66,11 @@ class PlanItem(BaseModel):
         default_factory=lambda: [],
         description="Ids of steps that must complete before this one. Requires subtasks to be enabled.",
     )
+    note: str = Field(
+        default="",
+        max_length=600,
+        description="Short task context or a pointer to details.",
+    )
 
 
 class PlanStatusUpdate(BaseModel):

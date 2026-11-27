@@ -166,6 +166,7 @@ def test_serialize_plan_items_shape() -> None:
             "active_form": "",
             "parent_id": None,
             "depends_on": [],
+            "note": "",
         },
         {
             "id": "bbbb2222",
@@ -174,6 +175,7 @@ def test_serialize_plan_items_shape() -> None:
             "active_form": "",
             "parent_id": None,
             "depends_on": ["aaaa1111"],
+            "note": "",
         },
     ]
 

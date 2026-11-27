@@ -104,6 +104,7 @@ CORE_TOOL_NAMES = (
     "update_task_status",
     "update_task_statuses",
     "remove_task",
+    "update_task_note",
 )
 """Tools registered in every mode. `tools=['write_plan']` narrows the surface to
 just the whole-plan tool."""
@@ -174,9 +175,12 @@ def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
             if waiting:
                 line += f" (waits on: {', '.join(waiting)})"
             lines.append(line)
+            if item.note:
+                lines.append(f"{'  ' * (depth + 1)}Note: {item.note}")
     else:
         lines = [
             f"{index}. {status_icon(item.status)} [{item.id}] {item.content}"
+            + (f"\n   Note: {item.note}" if item.note else "")
             for index, item in enumerate(items, 1)
         ]
     completed = sum(1 for item in items if item.status is TaskStatus.completed)
@@ -411,12 +415,16 @@ def render_flat(items: list[PlanItem], *, subtasks: bool) -> str:
             lines.append(
                 f"{index}. {status_icon(item.status)} [{item.id}] {item.content}"
             )
+            if item.note:
+                lines.append(f"   Note: {item.note}")
         return "\n".join(lines)
     for item, number, depth in walk_tree(items):
         indent = "  " * depth
         lines.append(
             f"{indent}{number}. {status_icon(item.status)} [{item.id}] {item.content}"
         )
+        if item.note:
+            lines.append(f"{indent}   Note: {item.note}")
         if item.depends_on:
             lines.append(f"{indent}   (depends on: {', '.join(item.depends_on)})")
     return "\n".join(lines)
@@ -526,6 +534,8 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
                 name="remove_task",
                 description=descriptions.get("remove_task", REMOVE_TASK_DESCRIPTION),
             )
+        if wanted("update_task_note"):
+            self.add_function(self.update_task_note, name="update_task_note")
         if wanted("add_subtask"):
             self.add_function(
                 self.add_subtask,
@@ -565,6 +575,10 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             items: The complete ordered list of plan steps.
         """
         new_items = [item.model_copy(deep=True) for item in items]
+        existing = {item.id: item for item in await self._resolve(ctx).get_items()}
+        for item in new_items:
+            if item.id in existing and "note" not in item.model_fields_set:
+                item.note = existing[item.id].note
         ids = [item.id for item in new_items]
         duplicates = sorted({item_id for item_id in ids if ids.count(item_id) > 1})
         if duplicates:
@@ -627,7 +641,11 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         )
 
     async def add_task(
-        self, ctx: RunContext[AgentDepsT], content: str, active_form: str = ""
+        self,
+        ctx: RunContext[AgentDepsT],
+        content: str,
+        active_form: str = "",
+        note: str = "",
     ) -> str:
         """Add one new pending step.
 
@@ -637,9 +655,22 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             active_form: Optional present-continuous label, e.g. "Fix bug" -> "Fixing bug".
         """
         item = await self._resolve(ctx).add_item(
-            PlanItem(content=content, active_form=active_form)
+            PlanItem(content=content, active_form=active_form, note=note)
         )
         return f"Added step '{content}' with id: {item.id}"
+
+    async def update_task_note(
+        self, ctx: RunContext[AgentDepsT], task_id: str, note: str
+    ) -> str:
+        """Replace a task's short note; pass an empty string to clear it."""
+        if len(note) > 600:
+            return "Note exceeds 600 characters; shorten it or store details in a file."
+        item = await self._resolve(ctx).update_item(task_id, note=note)
+        return (
+            f"Updated note for [{task_id}]."
+            if item
+            else f"Step with id '{task_id}' not found."
+        )
 
     async def _reconcile(self, store: PlanStore) -> list[tuple[PlanItem, TaskStatus]]:
         """Write every structure-forced status change through the store, until none remain.
@@ -909,6 +940,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         parent_id: str,
         content: str,
         active_form: str = "",
+        note: str = "",
     ) -> str:
         """Add a subtask under an existing step.
 
@@ -925,7 +957,9 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         if parent.status is TaskStatus.cancelled:
             return f"Cannot add a subtask to '{parent.content}': it is cancelled."
         item = await store.add_item(
-            PlanItem(content=content, active_form=active_form, parent_id=parent_id)
+            PlanItem(
+                content=content, active_form=active_form, parent_id=parent_id, note=note
+            )
         )
         # A new open subtask reopens a completed parent.
         parent_changes = await self._reconcile(store)

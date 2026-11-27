@@ -8,7 +8,7 @@ in a ``PlanStore``, resolved per-run so the web sidebar can react to changes.
 
 - ``_toolset`` — the ``PlanningToolset`` (the function tools).
 - ``_capability`` — the ``Planning`` capability (wraps the toolset).
-- ``_store`` — the ``PlanStore`` protocol + ``InMemoryPlanStore``/``SqlitePlanStore``.
+- ``_store`` — the ``PlanStore`` protocol + ``InMemoryPlanStore``/``FilePlanStore``.
 - ``_events`` — ``PlanEventEmitter`` + ``PlanEvent`` for sidebars/external trackers.
 - ``_types`` — ``PlanItem``, ``TaskStatus``, ``PlanStatusUpdate``.
 
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from ._capability import Planning
 from ._events import EventCallback, PlanEvent, PlanEventEmitter, PlanEventType
-from ._store import FilePlanStore, InMemoryPlanStore, PlanStore, SqlitePlanStore
+from ._store import FilePlanStore, InMemoryPlanStore, PlanStore
 from ._toolset import PlanningToolset, render_plan
 from ._types import PlanItem, PlanStatusUpdate, TaskStatus
 
@@ -40,7 +40,6 @@ __all__ = [
     "PlanStore",
     "Planning",
     "PlanningToolset",
-    "SqlitePlanStore",
     "TaskStatus",
     "render_plan",
 ]

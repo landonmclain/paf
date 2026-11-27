@@ -632,6 +632,7 @@ def _serialize_plan_items(items: list[Any]) -> list[dict[str, Any]]:
             "active_form": getattr(i, "active_form", "") or "",
             "parent_id": getattr(i, "parent_id", None),
             "depends_on": list(getattr(i, "depends_on", []) or []),
+            "note": getattr(i, "note", "") or "",
         }
         for i in items
     ]
