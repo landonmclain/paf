@@ -86,6 +86,8 @@ subtasks are involved.\
 
 WRITE_PLAN_SUBTASKS_NOTE = """\
  Nest new tasks using the `subtasks` list; IDs are assigned by the store. \
+ To link new dependencies in the same call, give a task a temporary `ref` \
+ such as `design`, and use `@design` in another task's `depends_on`. \
 For existing tasks, retain their IDs when rewriting the plan. A completed step cannot have open subtasks, and a parent whose \
 subtasks are all done is completed for you. Rewriting the plan without a step's \
 `parent_id` or `depends_on` drops that link.\
@@ -152,6 +154,15 @@ def status_icon(status: TaskStatus) -> str:
     return _ICONS[status]
 
 
+def display_status(items: list[PlanItem], item: PlanItem) -> TaskStatus:
+    """Show an open child as blocked when an ancestor prevents starting it."""
+    if item.status in (TaskStatus.pending, TaskStatus.in_progress) and is_blocked(
+        items, item
+    ):
+        return TaskStatus.blocked
+    return item.status
+
+
 def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
     """Render the compact checklist with a one-line progress summary.
 
@@ -166,7 +177,7 @@ def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
         by_id = {item.id: item for item in items}
         lines = []
         for item, number, depth in walk_tree(items):
-            line = f"{'  ' * depth}{number}. {status_icon(item.status)} [{item.id}] {item.content}"
+            line = f"{'  ' * depth}{number}. {status_icon(display_status(items, item))} [{item.id}] {item.content}"
             waiting = [
                 f"[{dep_id}] {by_id[dep_id].content}"
                 for dep_id in item.depends_on
@@ -179,7 +190,7 @@ def render_plan(items: list[PlanItem], *, tree: bool = False) -> str:
                 lines.append(f"{'  ' * (depth + 1)}Note: {item.note}")
     else:
         lines = [
-            f"{index}. {status_icon(item.status)} [{item.id}] {item.content}"
+            f"{index}. {status_icon(display_status(items, item))} [{item.id}] {item.content}"
             + (f"\n   Note: {item.note}" if item.note else "")
             for index, item in enumerate(items, 1)
         ]
@@ -255,16 +266,36 @@ def is_blocked(items: list[PlanItem], item: PlanItem) -> bool:
     cancelled step will never complete, so it must not hold up its dependents.
     """
     by_id = {node.id: node for node in items}
-    for dep_id in item.depends_on:
-        dep = by_id.get(dep_id)
-        if dep is not None and not is_terminal(dep.status):
+    current: PlanItem | None = item
+    visited: set[str] = set()
+    while current is not None and current.id not in visited:
+        visited.add(current.id)
+        if current is not item and current.status is TaskStatus.blocked:
             return True
+        for dep_id in current.depends_on:
+            dep = by_id.get(dep_id)
+            if dep is not None and not is_terminal(dep.status):
+                return True
+        current = by_id.get(current.parent_id) if current.parent_id else None
     return False
 
 
 def subtasks_of(items: list[PlanItem], item: PlanItem) -> list[PlanItem]:
     """Return the direct subtasks of `item`, in plan order."""
     return [node for node in items if node.parent_id == item.id]
+
+
+def ancestor_of(items: list[PlanItem], ancestor_id: str, item_id: str) -> bool:
+    """Whether the first task contains the second, at any depth."""
+    by_id = {item.id: item for item in items}
+    item = by_id.get(item_id)
+    seen: set[str] = set()
+    while item is not None and item.parent_id and item.id not in seen:
+        seen.add(item.id)
+        if item.parent_id == ancestor_id:
+            return True
+        item = by_id.get(item.parent_id)
+    return False
 
 
 def open_subtasks(items: list[PlanItem], item: PlanItem) -> list[PlanItem]:
@@ -375,7 +406,8 @@ def validate_hierarchy(items: list[PlanItem]) -> str | None:
         for dep_id in item.depends_on:
             if dep_id not in known:
                 return (
-                    f"Step '{item.id}' depends on '{dep_id}', which is not in the plan."
+                    f"Step '{item.id}' depends on '{dep_id}', which is not in the plan. "
+                    "For a new task in this call, set its ref and use @ref."
                 )
     for item in items:
         seen: set[str] = set()
@@ -386,6 +418,12 @@ def validate_hierarchy(items: list[PlanItem]) -> str | None:
             seen.add(parent_id)
             parent = by_id.get(parent_id)
             parent_id = parent.parent_id if parent is not None else None
+    for item in items:
+        for dep_id in item.depends_on:
+            if ancestor_of(items, item.id, dep_id) or ancestor_of(
+                items, dep_id, item.id
+            ):
+                return f"Task [{item.id}] and dependency [{dep_id}] cannot be ancestor and descendant."
     color: dict[str, int] = {}
 
     def has_dependency_cycle(node_id: str) -> bool:
@@ -413,7 +451,7 @@ def render_flat(items: list[PlanItem], *, subtasks: bool) -> str:
     if not subtasks:
         for index, item in enumerate(items, 1):
             lines.append(
-                f"{index}. {status_icon(item.status)} [{item.id}] {item.content}"
+                f"{index}. {status_icon(display_status(items, item))} [{item.id}] {item.content}"
             )
             if item.note:
                 lines.append(f"   Note: {item.note}")
@@ -421,7 +459,7 @@ def render_flat(items: list[PlanItem], *, subtasks: bool) -> str:
     for item, number, depth in walk_tree(items):
         indent = "  " * depth
         lines.append(
-            f"{indent}{number}. {status_icon(item.status)} [{item.id}] {item.content}"
+            f"{indent}{number}. {status_icon(display_status(items, item))} [{item.id}] {item.content}"
         )
         if item.note:
             lines.append(f"{indent}   Note: {item.note}")
@@ -572,6 +610,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         ctx: RunContext[AgentDepsT],
         items: list[PlanItem],
         goal: str | None = None,
+        note: str | None = None,
     ) -> str:
         """Create or replace the whole plan.
 
@@ -581,6 +620,8 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         """
         if goal is not None and len(goal) > 300:
             return "Goal exceeds 300 characters; shorten it. Plan not updated."
+        if note is not None and len(note) > 1500:
+            return "Plan note exceeds 1500 characters; shorten it. Plan not updated."
         new_items: list[PlanItem] = []
 
         def flatten(nodes: list[PlanItem], parent_id: str | None = None) -> None:
@@ -599,6 +640,21 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             flatten(items)
         except ValueError as exc:
             return f"Plan not updated: {exc}"
+        refs: dict[str, str] = {}
+        for item in new_items:
+            if item.ref is not None:
+                if item.ref in refs:
+                    return f"Plan not updated: duplicate task ref '{item.ref}'."
+                refs[item.ref] = item.id
+        for item in new_items:
+            resolved = []
+            for dependency in item.depends_on:
+                if dependency.startswith("@"):
+                    if dependency[1:] not in refs:
+                        return f"Plan not updated: unknown task ref '{dependency}'."
+                    dependency = refs[dependency[1:]]
+                resolved.append(dependency)
+            item.depends_on = resolved
         existing = {item.id: item for item in await self._resolve(ctx).get_items()}
         for item in new_items:
             if item.id in existing and "note" not in item.model_fields_set:
@@ -637,16 +693,24 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
         # Reconcile dependency blocks and parent rollups in memory before storing, so
         # `write_plan` commits one bulk `set_items` instead of a write per step.
         parent_changes = reconcile_plan(new_items) if self._subtasks else []
+        temporary_ids = [item.id for item in new_items]
         try:
             new_items = await self._resolve(ctx).set_generated(new_items)
         except ValueError as exc:
             return f"Plan not updated: {exc}"
-        if goal is not None:
-            await self._resolve(ctx).update_meta(goal=goal)
+        remapped = dict(
+            zip(temporary_ids, (item.id for item in new_items), strict=True)
+        )
+        parent_changes = [
+            (item.model_copy(update={"id": remapped[item.id]}), status)
+            for item, status in parent_changes
+        ]
+        if goal is not None or note is not None:
+            await self._resolve(ctx).update_meta(goal=goal, note=note)
         in_progress = sum(
             1 for item in new_items if item.status is TaskStatus.in_progress
         )
-        note = "" if in_progress <= 1 else _MULTI_IN_PROGRESS_NOTE
+        multi_note = "" if in_progress <= 1 else _MULTI_IN_PROGRESS_NOTE
         # Echo the assigned step ids (id-echo): the model passes items without ids on
         # write, and the store materializes uuids it would otherwise never learn. Rendering
         # them here (matching read_plan's `[id]` format) means a follow-up
@@ -656,7 +720,7 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             f"Plan updated: {len(new_items)} step(s).\n\n"
             f"{render_flat(new_items, subtasks=self._subtasks)}"
             f"\n\nUse the bracketed [id] values above with update_task_status or "
-            f"update_task_statuses — do NOT guess ids.{note}"
+            f"update_task_statuses — do NOT guess ids.{multi_note}"
             f"{describe_parent_changes(parent_changes)}"
         )
 
@@ -1039,6 +1103,10 @@ class PlanningToolset(FunctionToolset[AgentDepsT]):
             return f"Dependency step with id '{depends_on_id}' not found."
         if task_id == depends_on_id:
             return "A step cannot depend on itself."
+        if ancestor_of(items, task_id, depends_on_id) or ancestor_of(
+            items, depends_on_id, task_id
+        ):
+            return "A task cannot depend on its ancestor or descendant."
         if has_cycle(items, task_id, depends_on_id):
             return "Cannot add dependency: it would create a cycle."
         if depends_on_id in item.depends_on:

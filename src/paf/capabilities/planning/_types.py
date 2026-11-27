@@ -70,12 +70,19 @@ class PlanItem(BaseModel):
     )
     depends_on: list[str] = Field(
         default_factory=lambda: [],
-        description="Ids of steps that must complete before this one. Requires subtasks to be enabled.",
+        description="IDs of prerequisites, or @ref names in write_plan. Requires subtasks to be enabled.",
     )
     note: str = Field(
         default="",
         max_length=600,
         description="Short task context or a pointer to details.",
+    )
+    ref: str | None = Field(
+        default=None,
+        exclude=True,
+        max_length=64,
+        pattern=r"^[A-Za-z][A-Za-z0-9_-]*$",
+        description="Temporary name for this task within write_plan; reference it as @name in depends_on.",
     )
     subtasks: list[PlanItem] = Field(
         default_factory=list,
