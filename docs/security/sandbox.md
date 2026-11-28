@@ -130,9 +130,39 @@ own rules do:
 
 - Confined to `filesystem.root_dir`: no `..`, no escape through symlinks.
 - `.git/`, `.env` and key files are read-only even without `deny_secret_files`.
+- Git hook directories are read-only (see [below](#git-hooks)).
 - `denied_patterns` adds anything else you want refused.
 - `workspace.expose_paths: false` hides the host paths (your home directory,
   the tool roots) from the model entirely.
+
+## Git hooks
+
+Git runs hook scripts on the host during ordinary commands such as `git commit`
+and `git push`. An agent that could write a hook would get code run outside
+the sandbox the next time you, or a git tool, ran one of those commands. Hooks
+in `.git/hooks` are covered by the `.git` rules above. A repository can also
+keep its hooks in a tracked directory by setting `core.hooksPath`, and those
+need their own protection.
+
+These directories are protected:
+
+- `.githooks/` and `.husky/` at the root, by convention, even before
+  `core.hooksPath` points at them.
+- Wherever `core.hooksPath` points, when that is inside the root. paf reads it
+  with `git config` when the agent is built and when a sandbox starts.
+
+The file tools treat them as read-only. The Docker sandbox shadows them with
+empty directories, as it does secret files, whatever `exclude` says. A
+configured `core.hooksPath` that doesn't exist yet is created empty first so
+it can be shadowed. A `core.hooksPath` that is the root itself can't be
+shadowed: the file tools protect the hook file names there, and the sandbox
+refuses to start.
+
+What isn't covered: a sandbox can still create `.githooks/` or `.husky/` when
+they don't exist and `core.hooksPath` doesn't point at them. Git ignores those
+files until you set `core.hooksPath`, so check for new files there before
+enabling a hooks directory. Other files your tools run automatically, such as
+a direnv `.envrc`, are outside this protection.
 
 ## `backend: local`
 

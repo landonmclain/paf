@@ -31,6 +31,7 @@ from pathlib import Path
 import anyio
 from anyio.to_thread import run_sync
 
+from paf.capabilities._git_hooks import configured_hooks_dir, hook_dirs
 from paf.capabilities._sandbox._protocol import (
     BackgroundHandle,
     BackgroundStatus,
@@ -182,6 +183,26 @@ def _reject_hardlinked_exclusions(paths: Sequence[Path], workspace: Path) -> Non
                     f"Excluded file has multiple hardlinks, including {path}; "
                     "refusing to start the sandbox because an alias could expose it."
                 )
+
+
+def _hook_overlay_paths(cwd: Path) -> list[Path]:
+    """Git hook directories under ``cwd`` to shadow, as ``cwd``-based host paths.
+
+    A configured ``core.hooksPath`` that does not exist yet is created empty on
+    the host so it can be shadowed; otherwise the sandbox could create it with a
+    hook inside. A hooks path that is the workspace itself cannot be shadowed, so
+    the sandbox refuses to start.
+    """
+    real = Path(os.path.realpath(cwd))
+    configured = configured_hooks_dir(cwd)
+    if configured == real:
+        raise RuntimeError(
+            "core.hooksPath is the workspace root; refusing to start the sandbox "
+            "because any file it writes there could run as a git hook."
+        )
+    if configured is not None:
+        configured.mkdir(parents=True, exist_ok=True)
+    return [cwd / path.relative_to(real) for path in hook_dirs(cwd)]
 
 
 def _walk(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
@@ -578,8 +599,12 @@ class DockerExecutor:
         The host Docker socket is never mounted, even if a pattern somehow
         resolves to it - a sandboxed ``docker`` command must not reach the host
         daemon.
+
+        Git hook directories are always shadowed too, whatever ``exclude`` says:
+        git runs their scripts on the host (see ``_git_hooks.py``).
         """
-        if not self._exclude:
+        hooks = _hook_overlay_paths(cwd)
+        if not self._exclude and not hooks:
             return [], None
         # Resolve the socket once: on many systems /var/run is a symlink to /run,
         # so a realpath comparison must be against the resolved socket path.
@@ -595,6 +620,11 @@ class DockerExecutor:
 
         try:
             excluded = find_excluded(cwd, self._exclude, refuse_socket)
+            excluded += [
+                hook
+                for hook in hooks
+                if not any(hook.is_relative_to(path) for path in excluded)
+            ]
             _reject_hardlinked_exclusions(excluded, cwd)
         except (RuntimeError, OSError):
             shutil.rmtree(overlay_root, ignore_errors=True)

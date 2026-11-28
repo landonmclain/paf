@@ -39,6 +39,7 @@ from pydantic_ai_harness.tool_output_limits import (
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from paf.approvals import ApprovalBroker, approvals_available
+from paf.capabilities._git_hooks import hook_protected_patterns
 from paf.capabilities._mcp import tolerant
 from paf.capabilities._sandbox import (
     DockerExecutor,
@@ -52,6 +53,7 @@ from paf.capabilities.browser import Browser as _Browser
 from paf.capabilities.codebase_map import CodebaseMap as _CodebaseMap
 from paf.capabilities.compaction import build_compaction
 from paf.capabilities.fs import FileSystem as _FileSystem
+from paf.capabilities.fs._capability import _DEFAULT_PROTECTED
 from paf.capabilities.git import Git as _Git
 from paf.capabilities.guardrails.gating_policy import make_gating_guard, parse_policy
 from paf.capabilities.guardrails.secret_handles import (
@@ -232,7 +234,8 @@ def _build_filesystem(
     Rooting at PROJECT_ROOT lets the model work with repo files (read/write/
     edit/list/search/find) while the harness toolset's traversal prevention +
     protected-pattern defaults (`.git/`, `.env`, keys, secrets read-only) keep it
-    confined and safe.
+    confined and safe. Git hook directories (``_git_hooks.py``) are read-only too,
+    since git runs their scripts on the host.
 
     `filesystem_config` is the spec's top-level ``filesystem:`` block (see
     ``specs._spec_filesystem_config``): ``root_dir`` overrides the default
@@ -257,7 +260,13 @@ def _build_filesystem(
         if filesystem_config.get("deny_secret_files") is True:
             denied += fs_denied_patterns()
     return _FileSystem(
-        root_dir=root_dir, expose_root=expose_root, denied_patterns=denied
+        root_dir=root_dir,
+        expose_root=expose_root,
+        denied_patterns=denied,
+        protected_patterns=[
+            *_DEFAULT_PROTECTED,
+            *hook_protected_patterns(root_dir),
+        ],
     )
 
 
