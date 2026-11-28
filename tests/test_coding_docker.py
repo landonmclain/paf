@@ -62,6 +62,8 @@ def test_coding_executor_prepares_once_and_uses_offline_containers(
         assert all(call[2] == tmp_path and call[3] is None for call in calls)
         assert all("host-secret" not in call[1] for call in calls)
         assert calls[0][0]["extra_mounts"] == calls[1][0]["extra_mounts"]
+        assert "UV_CACHE_DIR=/paf-coding/uv-cache" in calls[0][1]
+        assert "UV_CACHE_DIR=/paf-coding/uv-cache" in calls[1][1]
         assert "UV_OFFLINE=1" in calls[1][1]
         with pytest.raises(OSError, match="root cannot change"):
             await ex.run("true", cwd=tmp_path / "elsewhere", env=None, timeout=10)

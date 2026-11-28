@@ -142,7 +142,8 @@ class CodingDockerExecutor:
                     str(os.getpid()), encoding="ascii"
                 )
                 command = (
-                    "export HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache "
+                    "export HOME=/tmp UV_CACHE_DIR=/paf-coding/uv-cache "
+                    "PIP_CACHE_DIR=/paf-coding/pip-cache "
                     "UV_PROJECT_ENVIRONMENT=/paf-coding/venv; " + self._setup_command
                 )
                 result = await setup.run(
@@ -165,7 +166,8 @@ class CodingDockerExecutor:
         await self._prepare(cwd)
         assert self._offline is not None
         wrapped = (
-            "export HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache "
+            "export HOME=/tmp UV_CACHE_DIR=/paf-coding/uv-cache "
+            "PIP_CACHE_DIR=/paf-coding/pip-cache "
             "UV_PROJECT_ENVIRONMENT=/paf-coding/venv UV_OFFLINE=1 "
             "PATH=/paf-coding/venv/bin:/usr/local/bin:/usr/bin:/bin; "
             f"exec sh -c {shlex.quote(command)}"
