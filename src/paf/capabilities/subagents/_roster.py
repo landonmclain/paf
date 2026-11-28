@@ -173,8 +173,10 @@ def load_leaf(
     ]
     if denied:
         combined_filesystem["denied_patterns"] = denied
-    if inherited_filesystem.get("deny_secret_files") is True:
-        combined_filesystem["deny_secret_files"] = True
+    # Restrictions only tighten: a leaf can't re-enable what its parent denies.
+    for flag in ("deny_secret_files", "read_only"):
+        if inherited_filesystem.get(flag) is True:
+            combined_filesystem[flag] = True
     configs["filesystem_config"] = combined_filesystem or None
     if project_root is not None:
         from paf.project_roots import with_project_root

@@ -245,7 +245,8 @@ def _build_filesystem(
     paths the tools refuse to read OR write, list or search, and
     ``deny_secret_files: true`` adds the shared credential-file set
     (``_secret_files.py``, the same one the Docker sandbox blanks) at any depth.
-    Both are opt-in per spec; the default policy is unchanged.
+    Both are opt-in per spec; the default policy is unchanged. ``read_only:
+    true`` drops the write tools entirely.
     """
     root_dir = PROJECT_ROOT
     if (
@@ -267,6 +268,10 @@ def _build_filesystem(
             *_DEFAULT_PROTECTED,
             *hook_protected_patterns(root_dir),
         ],
+        read_only=(
+            isinstance(filesystem_config, dict)
+            and filesystem_config.get("read_only") is True
+        ),
     )
 
 

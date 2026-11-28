@@ -109,13 +109,15 @@ See [Approvals](security/approvals.md).
 The file tools (`read_file`, `write_file`, `edit_file`, `list_directory`,
 `search_files`, `find_files`, `file_info`, `create_directory`). They are always
 confined to `root_dir`: no `..` traversal, no escaping through symlinks, and
-`.git/`, `.env` and key files are read-only.
+`.git/`, `.env`, key files and [git hook directories](security/sandbox.md#git-hooks)
+are read-only.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `root_dir` | repository root | The only directory the tools can reach. |
 | `deny_secret_files` | `false` | Refuse to read, write, list or search credential files at any depth (`.env*`, keys, `.ssh/`, …; [the list](security/sandbox.md#secret-files)). |
 | `denied_patterns` | `[]` | Extra globs (relative to the root) the tools refuse entirely. |
+| `read_only` | `false` | Offer only the read tools: no `write_file`, `edit_file` or `create_directory`. Shell, Python and git can still change files. A subagent leaf inherits `true` from its parent and can't turn it off. |
 
 ### `git`
 

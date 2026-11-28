@@ -699,13 +699,21 @@ def _spec_filesystem_config(spec_path: Path) -> dict | None:
           root_dir: ~/workspace
           deny_secret_files: true        # refuse to read/write/list credential files
           denied_patterns: ["**/*.sqlite"]   # extra globs the file tools refuse
+          read_only: true                # expose only the read tools
 
     ``root_dir`` as before; the two deny keys are kept only when well-typed.
+    ``read_only`` must be a boolean: a mistyped value raises rather than
+    silently leaving the write tools on.
     """
     config = _spec_rooted_config(spec_path, "filesystem", "root_dir") or {}
     block = _spec_mapping_block(spec_path, "filesystem") or {}
     if block.get("deny_secret_files") is True:
         config["deny_secret_files"] = True
+    if "read_only" in block:
+        if not isinstance(block["read_only"], bool):
+            raise ValueError("filesystem.read_only must be a boolean")
+        if block["read_only"]:
+            config["read_only"] = True
     patterns = block.get("denied_patterns")
     if isinstance(patterns, list):
         cleaned = [p for p in patterns if isinstance(p, str) and p.strip()]
