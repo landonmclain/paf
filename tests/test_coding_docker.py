@@ -91,12 +91,64 @@ def test_coding_setup_failure_does_not_run_child_command(tmp_path, monkeypatch):
 
     async def scenario():
         ex = CodingDockerExecutor()
-        with pytest.raises(OSError, match="missing dependency"):
-            await ex.run("child command", cwd=tmp_path, env=None, timeout=10)
-        assert len(calls) == 1 and calls[0][0]["network"] == "bridge"
-        assert ex._directory is None
+        first = await ex.run("child command", cwd=tmp_path, env=None, timeout=10)
+        second = await ex.run("another", cwd=tmp_path, env=None, timeout=10)
+        return ex, first, second
 
-    asyncio.run(scenario())
+    ex, first, second = asyncio.run(scenario())
+    # A result, not an exception: the shell tool would turn OSError into a model
+    # retry, and the retries would rerun setup until the run aborted.
+    assert first.exit_code == 1 and not first.timed_out
+    assert first.stderr.startswith("[sandbox] Your command did not run.")
+    assert "missing dependency" in first.stderr and "uv lock" in first.stderr
+    assert second.stderr == first.stderr
+    # Setup ran once, online; neither child command ran.
+    assert len(calls) == 1 and calls[0][0]["network"] == "bridge"
+    assert ex._directory is None
+
+
+def test_coding_setup_timeout_is_reported(tmp_path, monkeypatch):
+    class FakeDocker:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, command, *, cwd, env, timeout):
+            return ExecResult(stdout="", stderr="", exit_code=124, timed_out=True)
+
+    monkeypatch.setattr("paf.capabilities._sandbox._coding.DockerExecutor", FakeDocker)
+    monkeypatch.setattr(
+        "paf.capabilities._sandbox._coding.docker_available", lambda: True
+    )
+
+    async def scenario():
+        ex = CodingDockerExecutor(setup_timeout=7)
+        return await ex.run("pytest", cwd=tmp_path, env=None, timeout=10)
+
+    result = asyncio.run(scenario())
+    assert "timed out after 7s" in result.stderr
+
+
+def test_shell_tool_returns_setup_failure_to_the_model(tmp_path, monkeypatch):
+    class FakeDocker:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, command, *, cwd, env, timeout):
+            return ExecResult(
+                stdout="", stderr="error: the lockfile needs updating", exit_code=2
+            )
+
+    monkeypatch.setattr("paf.capabilities._sandbox._coding.DockerExecutor", FakeDocker)
+    monkeypatch.setattr(
+        "paf.capabilities._sandbox._coding.docker_available", lambda: True
+    )
+    shell = Shell(
+        cwd=tmp_path, background_commands=False, executor=CodingDockerExecutor()
+    )
+    output = asyncio.run(shell.get_toolset().run_command("uv run pytest"))
+    assert "[sandbox] Your command did not run." in output
+    assert "the lockfile needs updating" in output
+    assert "[exit code: 1]" in output
 
 
 def test_reaper_removes_only_marked_environment_with_dead_owner(tmp_path, monkeypatch):

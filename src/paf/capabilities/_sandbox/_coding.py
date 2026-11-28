@@ -30,6 +30,22 @@ _DEFAULT_SETUP = (
 )
 
 
+class _SetupFailed(OSError):
+    """Preparing the environment failed; no command can run in this sandbox."""
+
+
+def _setup_failure_message(command: str, detail: str) -> str:
+    return (
+        "[sandbox] Your command did not run. Preparing the sandbox's Python "
+        "environment failed, so no command can run in this task.\n"
+        f"Setup command: {command}\n"
+        f"{detail.strip()}\n"
+        "If the project's dependencies changed (pyproject.toml no longer matches "
+        "uv.lock), the lockfile has to be updated outside the sandbox with "
+        "`uv lock`. Report this to the parent rather than retrying."
+    )
+
+
 def _reap_stale_environments() -> None:
     """Remove our abandoned per-run environments after container reaping.
 
@@ -104,6 +120,7 @@ class CodingDockerExecutor:
         self._root: Path | None = None
         self._offline: DockerExecutor | None = None
         self._setup_lock = anyio.Lock()
+        self._setup_failure: str | None = None
         self._closed = False
 
     def _executor(self, *, online: bool, directory: Path) -> DockerExecutor:
@@ -143,15 +160,27 @@ class CodingDockerExecutor:
                 )
                 command = (
                     "export HOME=/tmp UV_CACHE_DIR=/paf-coding/uv-cache "
-                    "PIP_CACHE_DIR=/paf-coding/pip-cache "
+                    "PIP_CACHE_DIR=/paf-coding/pip-cache PIP_DISABLE_PIP_VERSION_CHECK=1 "
                     "UV_PROJECT_ENVIRONMENT=/paf-coding/venv; " + self._setup_command
                 )
                 result = await setup.run(
                     command, cwd=cwd, env=None, timeout=self._setup_timeout
                 )
-                if result.timed_out or result.exit_code:
+                if result.timed_out:
+                    raise _SetupFailed(
+                        _setup_failure_message(
+                            self._setup_command,
+                            f"It timed out after {self._setup_timeout}s.",
+                        )
+                    )
+                if result.exit_code:
                     detail = (result.stderr or result.stdout)[-4000:]
-                    raise OSError(f"Coding sandbox setup failed: {detail}")
+                    raise _SetupFailed(
+                        _setup_failure_message(
+                            self._setup_command,
+                            detail or f"It exited {result.exit_code} with no output.",
+                        )
+                    )
             except BaseException:
                 shutil.rmtree(directory, ignore_errors=True)
                 raise
@@ -163,7 +192,17 @@ class CodingDockerExecutor:
         self, command: str, *, cwd: Path, env: dict[str, str] | None, timeout: float
     ) -> ExecResult:
         del env  # Host environment and its credentials never enter the guest.
-        await self._prepare(cwd)
+        # A failed setup is a result, not an error: raising would make the shell
+        # tool ask the model to retry, and each retry would rerun the online
+        # setup and fail the same way until the run aborts. Remembered for the
+        # rest of this executor's run.
+        if self._setup_failure is None:
+            try:
+                await self._prepare(cwd)
+            except _SetupFailed as exc:
+                self._setup_failure = str(exc)
+        if self._setup_failure is not None:
+            return ExecResult(stdout="", stderr=self._setup_failure, exit_code=1)
         assert self._offline is not None
         wrapped = (
             "export HOME=/tmp UV_CACHE_DIR=/paf-coding/uv-cache "
