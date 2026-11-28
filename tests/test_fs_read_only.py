@@ -104,3 +104,24 @@ def test_leaf_spec_can_be_read_only(tmp_path):
 def test_leaf_cannot_turn_off_a_read_only_parent(tmp_path):
     fs = _leaf_fs(tmp_path, {"read_only": False}, {"read_only": True})
     assert fs.read_only is True
+
+
+def test_shipped_code_reviewer_is_read_only_and_secret_blind(tmp_path):
+    from paf.capabilities.subagents import load_leaf
+
+    (tmp_path / "app.py").write_text("def handler():\n    return 1\n")
+    (tmp_path / ".env").write_text("API_KEY=canary\n")
+    leaf = load_leaf(
+        "code_reviewer_subagent",
+        store=None,
+        filesystem_config=None,
+        project_root=tmp_path,
+    )
+    caps = leaf.agent.root_capability.capabilities
+    fs = next(cap for cap in caps if type(cap).__name__ == "FileSystem")
+    toolset = fs.get_toolset()
+    assert set(toolset.tools) == READ_TOOLS
+    assert "def handler" in str(_run(toolset.read_file("app.py")))
+    # Without deny_secret_files, .env is only write-protected and reads fine.
+    with pytest.raises(Exception, match="denied by pattern"):
+        _run(toolset.read_file(".env"))
