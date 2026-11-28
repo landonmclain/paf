@@ -472,12 +472,18 @@ def _build_shell(
         allow_interactive = shell_config["allow_interactive"]
         if not isinstance(allow_interactive, bool):
             raise ValueError("shell.allow_interactive must be a boolean")
+    default_timeout = (
+        float(shell_config["default_timeout"])
+        if isinstance(shell_config, dict) and "default_timeout" in shell_config
+        else _Shell.default_timeout
+    )
     return _Shell(
         cwd=cwd,
         executor=executor,
         executor_factory=executor_factory,
         command_policy=command_policy,
         allow_interactive=allow_interactive,
+        default_timeout=default_timeout,
         background_commands=(
             shell_config.get("background_commands", True)
             if isinstance(shell_config, dict)

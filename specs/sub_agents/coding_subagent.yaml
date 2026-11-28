@@ -18,6 +18,7 @@ filesystem:
 
 shell:
   background_commands: false
+  default_timeout: 300   # test suites; the leaf's own limit is timeout_seconds
   executor:
     backend: docker
     prepare_python: true
@@ -35,6 +36,13 @@ instructions: |
   from the project's uv.lock. Use `uv run --locked --offline` for project tests.
   The host .venv is not the sandbox environment. Report setup or missing dependency
   errors to the parent; do not claim tests ran if setup failed.
+
+  Commands run in the foreground: `run_command` waits until the command finishes
+  or times out (300 seconds unless you pass `timeout_seconds`). Never start a
+  command in the background (`&`, `nohup`, `setsid`): the sandbox is removed when
+  your task ends, so nothing you start outlives it. Never report a command as
+  still running. Report each command's actual result; if a result shows a
+  timeout or an interruption, say so rather than guessing whether it passed.
 
   You will usually receive small, well-scoped engineering tasks. These tasks are not expected to require extensive architecture work or deep research.
 

@@ -193,6 +193,7 @@ of these roots and continue normally.
 | `cwd` | repository root | Where commands run. |
 | `allow_interactive` | `false` | Permit commands classified as interactive, including SSH. Must be a boolean. Command approval rules still apply; this does not provide an interactive terminal. |
 | `background_commands` | `true` | Expose detached shell commands. Set `false` for a foreground-only shell; the agent itself can still run in the background. |
+| `default_timeout` | `30` | Seconds a `run_command` call may run when the model doesn't ask for more. Must be a positive number. |
 | `executor` | `backend: local` | Where commands execute: on the host, or in a Docker container. See [`executor`](#executor). |
 | `command_policy` | none | What happens to each command before it runs: allow, ask for approval, or block. See [Shell command policy](security/shell-command-policy.md). |
 

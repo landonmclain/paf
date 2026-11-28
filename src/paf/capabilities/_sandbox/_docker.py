@@ -299,6 +299,25 @@ def _rel(path: Path, roots: Sequence[Path]) -> str:
     return path.name
 
 
+# The guest command runs in an inner shell; the outer one prints its status as a
+# last stderr line ($0 is the per-call marker, $1 the command). A docker CLI client
+# killed by a signal can exit 0 while the guest keeps running (SIGTERM to `docker
+# exec` does), so a missing status line means the command never finished.
+_STATUS_WRAPPER = 'sh -c "$1"; s=$?; printf "\\n%s%s\\n" "$0" "$s" >&2; exit "$s"'
+
+
+def _split_exit_status(err: str, marker: str) -> tuple[str, int | None]:
+    """Remove the wrapper's status line from ``err``; return (stderr, status)."""
+    at = err.rfind("\n" + marker)
+    if at < 0:
+        return err, None
+    status = err[at + 1 + len(marker) :].split("\n", 1)[0]
+    try:
+        return err[:at], int(status)
+    except ValueError:
+        return err, None
+
+
 # --- container lifecycle: labels, reaping, cleanup -----------------------------------
 #
 # Every container the executor creates carries these labels. `exec` mode keeps one
@@ -824,10 +843,12 @@ class DockerExecutor:
         overlays: list[Path],
     ) -> ExecResult:
         run_name: str | None = None
+        marker = f"paf-exit-{uuid.uuid4().hex}="
+        guest = ["sh", "-c", _STATUS_WRAPPER, marker, command]
         await _reap_once()
         if self._mode == "exec":
             await self._ensure_container(cwd)
-            args = ["docker", "exec", self._container_id, "sh", "-c", command]
+            args = ["docker", "exec", self._container_id, *guest]
         else:
             run_name = f"paf-run-{uuid.uuid4().hex[:12]}"
             workspace_args, overlay_root = await run_sync(self._workspace_args, cwd)
@@ -842,9 +863,7 @@ class DockerExecutor:
                 *self._base_run_args("run"),
                 *workspace_args,
                 self._image,
-                "sh",
-                "-c",
-                command,
+                *guest,
             ]
         # Watch the host-visible writable paths for the whole call; the cleanup
         # afterwards also runs for calls that stayed under the cap, to drop
@@ -894,6 +913,23 @@ class DockerExecutor:
                 roots, max_bytes=self._max_writable_bytes, started=started
             )
         )
+        err, status = _split_exit_status(err, marker)
+        if status is not None:
+            code = status
+        elif not timed_out and not capped["hit"]:
+            # The client returned without the guest's status, so the command
+            # didn't finish; remove the container in case it is still running.
+            with anyio.CancelScope(shield=True):
+                if run_name is not None:
+                    await self._rm_confirm(run_name)
+                else:
+                    await self.close()
+            code = code or -1
+            notes.insert(
+                0,
+                "sandbox: the command was interrupted before it reported an "
+                "exit status",
+            )
         if capped["hit"]:
             notes.insert(
                 0,

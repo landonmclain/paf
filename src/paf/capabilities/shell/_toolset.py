@@ -342,7 +342,8 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
 
         Args:
             command: The shell command to run.
-            timeout_seconds: Maximum seconds to wait (default: 30).
+            timeout_seconds: Maximum seconds to wait (default: the shell's
+                configured timeout, 30 unless the agent's spec sets another).
 
         Returns:
             Labeled stdout/stderr output with exit code on non-zero exit.

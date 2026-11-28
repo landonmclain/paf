@@ -759,6 +759,11 @@ def _spec_shell_config(spec_path: Path) -> dict | None:
         if not isinstance(block["allow_interactive"], bool):
             raise ValueError("shell.allow_interactive must be a boolean")
         config["allow_interactive"] = block["allow_interactive"]
+    if "default_timeout" in block:
+        value = block["default_timeout"]
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            raise ValueError("shell.default_timeout must be a positive number")
+        config["default_timeout"] = value
     cwd = block.get("cwd")
     if isinstance(cwd, str) and cwd.strip():
         config["cwd"] = cwd
