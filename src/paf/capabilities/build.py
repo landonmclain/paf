@@ -413,8 +413,43 @@ def _build_shell(
     ):
         cwd = Path(os.path.expanduser(shell_config["cwd"]))
     executor = None
+    executor_factory = None
     if isinstance(shell_config, dict):
-        executor = _resolve_shell_executor(shell_config.get("executor"))
+        executor_config = shell_config.get("executor") or {}
+        if executor_config.get("prepare_python") is True:
+            if executor_config.get("backend") != "docker":
+                raise ValueError("prepare_python requires the Docker backend")
+            if shell_config.get("background_commands", True) is not False:
+                raise ValueError("prepare_python requires background_commands: false")
+            from paf.capabilities._sandbox._coding import CodingDockerExecutor
+
+            def make_coding_executor() -> CodingDockerExecutor:
+                kwargs = {
+                    key: executor_config[key]
+                    for key in (
+                        "image",
+                        "setup_command",
+                        "setup_timeout",
+                        "memory",
+                        "cpus",
+                        "pids_limit",
+                    )
+                    if key in executor_config
+                }
+                return CodingDockerExecutor(
+                    exclude=(
+                        *DEFAULT_EXCLUDE,
+                        ".venv",
+                        "venv",
+                        *executor_config.get("exclude", ()),
+                    ),
+                    **kwargs,
+                )
+
+            executor_factory = make_coding_executor
+            executor = make_coding_executor()
+        else:
+            executor = _resolve_shell_executor(executor_config)
     command_policy = None
     if isinstance(shell_config, dict) and shell_config.get("command_policy"):
         command_policy = parse_command_policy(shell_config["command_policy"])
@@ -426,8 +461,14 @@ def _build_shell(
     return _Shell(
         cwd=cwd,
         executor=executor,
+        executor_factory=executor_factory,
         command_policy=command_policy,
         allow_interactive=allow_interactive,
+        background_commands=(
+            shell_config.get("background_commands", True)
+            if isinstance(shell_config, dict)
+            else True
+        ),
         processes_root=str(PROCESSES_DIR),
         agent=agent_name or "demo_assistant",
         on_complete=on_complete,

@@ -186,7 +186,7 @@ RESEARCHER_PROFILE = AgentProfile(
 
 # Tool profile for the `coding` SUBAGENT leaf (specs/sub_agents/
 # coding_subagent.yaml): the read-only codebase map (get_overview / lookup_file /
-# read_block / search_codebase) plus the scoped filesystem for making edits.
+# read_block / search_codebase), scoped filesystem, and Docker-backed shell.
 # Git is deliberately NOT included yet. Leaf builds always strip
 # persistence/recall/memory/summarizer/subagents regardless of the profile.
 CODING_PROFILE = AgentProfile(
@@ -196,6 +196,7 @@ CODING_PROFILE = AgentProfile(
         "FileSystem",
         "Workspace",
         "ToolOutputLimits",
+        "Shell",
     ),
 )
 

@@ -6,11 +6,23 @@ description: General coding sub-agent for small, well-scoped engineering tasks. 
 profile: coding
 subagent:
   name: coding
-  timeout_seconds: 300
+  timeout_seconds: 900
   usage_limits:
     request_limit: 30
     total_tokens_limit: 400000
   background: required   # allowed | required | never
+
+filesystem:
+  deny_secret_files: true
+  denied_patterns: [".venv", ".venv/*", "**/.venv", "**/.venv/*", "venv", "venv/*", "**/venv", "**/venv/*"]
+
+shell:
+  background_commands: false
+  executor:
+    backend: docker
+    prepare_python: true
+    setup_timeout: 300
+
 
 model_settings:
   max_tokens: 32768
@@ -18,6 +30,11 @@ model_settings:
 
 instructions: |
   You are a coding subagent. Your job is to make concrete, correct code changes quickly and decisively.
+
+  Shell commands run offline in Docker after a Python environment has been prepared
+  from the project's uv.lock. Use `uv run --locked --offline` for project tests.
+  The host .venv is not the sandbox environment. Report setup or missing dependency
+  errors to the parent; do not claim tests ran if setup failed.
 
   You will usually receive small, well-scoped engineering tasks. These tasks are not expected to require extensive architecture work or deep research.
 

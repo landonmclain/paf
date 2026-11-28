@@ -29,6 +29,18 @@ What the container gets by default:
 
 Every key is in the [spec reference](../spec-reference.md#executor).
 
+For a foreground-only coding shell, `prepare_python: true` creates a private
+per-run environment in an online setup container, then uses a separate offline
+container for commands. Setup mounts the project read-only and may execute
+project/dependency build hooks. **Setup uses Docker's bridge network**, which
+can reach the local network as well as the internet; it is not a registry-only
+allowlist. The host `.venv` and `venv` directories are masked. The default setup
+requires a uv lockfile, and a trusted spec can choose another setup command.
+The environment is removed after the agent run. After an abrupt server crash,
+abandoned containers and marked temporary environments are reaped when a later
+coding sandbox starts. Host filesystem and codebase-map tools have their own
+restrictions.
+
 **Asking for Docker on a host without it fails at build time.** It never falls
 back to running on the host, so a missing daemon can't quietly remove the
 sandbox.
@@ -98,12 +110,18 @@ The model is told that blanked or refused files tell it nothing about their
 contents, so it doesn't report a real `.env` as "empty".
 
 Before mounting exclusions, the Docker executor refuses to start if an excluded
-regular file has more than one hardlink, including a file inside an excluded
-directory. An alias could otherwise expose the same content through a path the
-overlay does not hide. This is a conservative startup check, not protection
+regular file has a hardlink elsewhere in the mounted workspace, including a
+file inside an excluded directory. An alias could otherwise expose the same
+content through a path the overlay does not hide. This startup check is not protection
 against host-side changes after the check: do not create aliases or new secret
 files in the mounted workspace while a sandbox is running. The file tools and
 other host-side capabilities have their own access rules.
+
+If a large subtree is unnecessary to a coding task, add its workspace-relative
+path to `shell.executor.exclude` in the trusted spec. The subtree is hidden as
+one overlay rather than collecting individual credential overlays inside it;
+hardlink validation still inspects excluded files. The subtree's contents are
+also unavailable to commands in that sandbox.
 
 ## Host-side file tools
 

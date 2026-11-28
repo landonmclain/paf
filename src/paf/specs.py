@@ -651,6 +651,20 @@ def _spec_executor_block(executor: dict) -> dict:
     image = executor.get("image")
     if isinstance(image, str) and image.strip():
         resolved["image"] = image
+    if "prepare_python" in executor:
+        if not isinstance(executor["prepare_python"], bool):
+            raise ValueError("executor.prepare_python must be a boolean")
+        resolved["prepare_python"] = executor["prepare_python"]
+    if "setup_command" in executor:
+        value = executor["setup_command"]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("executor.setup_command must be a non-empty string")
+        resolved["setup_command"] = value
+    if "setup_timeout" in executor:
+        value = executor["setup_timeout"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise ValueError("executor.setup_timeout must be positive")
+        resolved["setup_timeout"] = value
     exclude = executor.get("exclude")
     if isinstance(exclude, list):
         cleaned = [e for e in exclude if isinstance(e, str) and e.strip()]
@@ -729,6 +743,10 @@ def _spec_shell_config(spec_path: Path) -> dict | None:
     if not isinstance(block, dict):
         return None
     config: dict = {}
+    if "background_commands" in block:
+        if not isinstance(block["background_commands"], bool):
+            raise ValueError("shell.background_commands must be a boolean")
+        config["background_commands"] = block["background_commands"]
     if "allow_interactive" in block:
         if not isinstance(block["allow_interactive"], bool):
             raise ValueError("shell.allow_interactive must be a boolean")

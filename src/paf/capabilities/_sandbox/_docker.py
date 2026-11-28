@@ -80,6 +80,11 @@ def find_excluded(
     """
     name_pats = [p for p in patterns if "/" not in p and "**" not in p]
     path_pats = [p for p in patterns if p not in name_pats]
+    name_matcher = (
+        re.compile("|".join(fnmatch.translate(p) for p in name_pats))
+        if name_pats
+        else None
+    )
     found: dict[Path, None] = {}
 
     def add(path: Path) -> None:
@@ -95,17 +100,17 @@ def find_excluded(
     for pattern in path_pats:
         for hit in sorted(cwd.glob(pattern)):
             add(hit)
-    if name_pats:
+    if name_matcher:
         for dirpath, dirnames, filenames in os.walk(cwd):
             keep = []
             for d in dirnames:
-                if any(fnmatch.fnmatch(d, p) for p in name_pats):
+                if name_matcher.match(d):
                     add(Path(dirpath) / d)
-                elif d not in _WALK_PRUNE:
+                elif d not in _WALK_PRUNE and Path(dirpath, d) not in found:
                     keep.append(d)
             dirnames[:] = keep
             for f in filenames:
-                if any(fnmatch.fnmatch(f, p) for p in name_pats):
+                if name_matcher.match(f):
                     add(Path(dirpath) / f)
     return sorted(found)
 
@@ -125,14 +130,17 @@ def parse_size(value: str | int) -> int:
     return int(match.group(1)) * unit
 
 
-def _reject_hardlinked_exclusions(paths: Sequence[Path]) -> None:
+def _reject_hardlinked_exclusions(paths: Sequence[Path], workspace: Path) -> None:
     """Refuse excluded files with aliases the pathname overlays cannot hide.
 
     An excluded directory is shadowed as a whole, but an inode within it can
-    also be linked from an unmasked path. Refuse any multiply linked regular
-    file conservatively, including links outside the workspace. The preflight
-    cannot prevent another host process from creating links after this check.
+    also be linked from an unmasked path. Links wholly outside the workspace
+    do not expose the inode to the sandbox. The preflight cannot prevent another
+    host process from creating links after this check.
     """
+
+    workspace = workspace.resolve()
+    protected_inodes: set[tuple[int, int]] = set()
 
     def check(path: Path) -> None:
         try:
@@ -140,10 +148,7 @@ def _reject_hardlinked_exclusions(paths: Sequence[Path]) -> None:
         except OSError as exc:
             raise RuntimeError(f"Cannot inspect excluded path {path}") from exc
         if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
-            raise RuntimeError(
-                f"Excluded file {path} has multiple hardlinks; "
-                "refusing to start the sandbox because an alias could expose it."
-            )
+            protected_inodes.add((st.st_dev, st.st_ino))
 
     def fail_walk(exc: OSError) -> None:
         raise RuntimeError("Cannot inspect an excluded directory") from exc
@@ -156,6 +161,27 @@ def _reject_hardlinked_exclusions(paths: Sequence[Path]) -> None:
             ):
                 for name in files:
                     check(Path(directory) / name)
+    if not protected_inodes:
+        return
+    excluded = {path.resolve() for path in paths}
+    for directory, directories, files in os.walk(
+        workspace, followlinks=False, onerror=fail_walk
+    ):
+        parent = Path(directory)
+        directories[:] = [name for name in directories if parent / name not in excluded]
+        for name in files:
+            path = parent / name
+            if path in excluded:
+                continue
+            try:
+                st = path.lstat()
+            except OSError as exc:
+                raise RuntimeError(f"Cannot inspect workspace path {path}") from exc
+            if stat.S_ISREG(st.st_mode) and (st.st_dev, st.st_ino) in protected_inodes:
+                raise RuntimeError(
+                    f"Excluded file has multiple hardlinks, including {path}; "
+                    "refusing to start the sandbox because an alias could expose it."
+                )
 
 
 def _walk(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
@@ -475,6 +501,7 @@ class DockerExecutor:
         writable: Sequence[str] = (),
         tmpfs: Sequence[str] = (),
         max_writable_bytes: int | None = None,
+        extra_mounts: Sequence[tuple[Path, str]] = (),
     ) -> None:
         if mode not in ("exec", "run"):
             raise ValueError("mode must be 'exec' or 'run'")
@@ -492,6 +519,7 @@ class DockerExecutor:
         self._workspace_readonly = workspace_readonly
         self._writable = [self._clean_relative(w) for w in writable]
         self._tmpfs = list(tmpfs)
+        self._extra_mounts = list(extra_mounts)
         if max_writable_bytes is not None:
             if mode != "run":
                 raise ValueError(
@@ -525,6 +553,8 @@ class DockerExecutor:
         """
         mode = ":ro" if self._workspace_readonly else ""
         args = ["-v", f"{cwd}:{self._workspace}{mode}", "-w", self._workspace]
+        for host, target in self._extra_mounts:
+            args.extend(["-v", f"{host}:{target}"])
         for rel in self._writable:
             host = cwd / rel
             host.mkdir(parents=True, exist_ok=True)
@@ -565,7 +595,7 @@ class DockerExecutor:
 
         try:
             excluded = find_excluded(cwd, self._exclude, refuse_socket)
-            _reject_hardlinked_exclusions(excluded)
+            _reject_hardlinked_exclusions(excluded, cwd)
         except (RuntimeError, OSError):
             shutil.rmtree(overlay_root, ignore_errors=True)
             raise
@@ -643,6 +673,12 @@ class DockerExecutor:
                     tg.start_soon(_read_stdout)
                     tg.start_soon(_read_stderr)
                 await proc.wait()
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            raise
         finally:
             await proc.aclose()
 
@@ -673,6 +709,7 @@ class DockerExecutor:
                 return
             await self._docker(["docker", "rm", "-f", name], timeout=30.0)
             await anyio.sleep(0.25)
+        raise RuntimeError(f"Could not confirm removal of sandbox container {name}")
 
     async def _ensure_container(self, cwd: Path) -> None:
         """Create the long-lived container for ``mode='exec'`` on first use."""
@@ -680,7 +717,7 @@ class DockerExecutor:
             return
         await _reap_once()
         name = self._container_name or f"paf-sandbox-{uuid.uuid4().hex[:8]}"
-        workspace_args, overlay_root = self._workspace_args(cwd)
+        workspace_args, overlay_root = await run_sync(self._workspace_args, cwd)
         args = [
             "docker",
             "run",
@@ -693,7 +730,14 @@ class DockerExecutor:
             "sleep",
             "infinity",
         ]
-        code, out, err = await self._docker(args)
+        try:
+            code, out, err = await self._docker(args)
+        except BaseException:
+            with anyio.CancelScope(shield=True):
+                await self._rm_confirm(name)
+                if overlay_root is not None:
+                    shutil.rmtree(overlay_root, ignore_errors=True)
+            raise
         if code != 0:
             if overlay_root is not None:
                 shutil.rmtree(overlay_root, ignore_errors=True)
@@ -715,9 +759,9 @@ class DockerExecutor:
         ``stop``.
         """
         name = self._container_name if self._container_id is not None else None
-        self._container_id = None
         if name is not None:
-            await self._docker(["docker", "rm", "-f", name], timeout=30.0)
+            await self._rm_confirm(name)
+            self._container_id = None
             _owned.discard(name)
         if self._exec_overlay_root is not None:
             shutil.rmtree(self._exec_overlay_root, ignore_errors=True)
@@ -756,7 +800,7 @@ class DockerExecutor:
             args = ["docker", "exec", self._container_id, "sh", "-c", command]
         else:
             run_name = f"paf-run-{uuid.uuid4().hex[:12]}"
-            workspace_args, overlay_root = self._workspace_args(cwd)
+            workspace_args, overlay_root = await run_sync(self._workspace_args, cwd)
             if overlay_root is not None:
                 overlays.append(overlay_root)
             args = [
@@ -798,12 +842,21 @@ class DockerExecutor:
                 code, out, err = await self._docker(args, timeout=timeout)
             except TimeoutError:
                 # Killing the docker CLI client does not stop the container, so a
-                # per-command container is removed explicitly. (exec mode shares
-                # one long-lived container; callers that need a hard in-container
-                # kill wrap the command in ``timeout``.)
+                # per-command container is removed explicitly; in exec mode
+                # remove the shared container to terminate the guest command.
                 timed_out = True
                 if run_name is not None:
                     await self._rm_confirm(run_name)
+                else:
+                    await self.close()
+            except BaseException:
+                if run_name is not None:
+                    with anyio.CancelScope(shield=True):
+                        await self._rm_confirm(run_name)
+                else:
+                    with anyio.CancelScope(shield=True):
+                        await self.close()
+                raise
             finally:
                 tg.cancel_scope.cancel()
         notes = await run_sync(
@@ -836,7 +889,7 @@ class DockerExecutor:
         await _reap_once()
         command_id = uuid.uuid4().hex[:12]
         name = f"paf-bg-{command_id}"
-        workspace_args, overlay_root = self._workspace_args(cwd)
+        workspace_args, overlay_root = await run_sync(self._workspace_args, cwd)
         args = [
             "docker",
             "run",

@@ -190,6 +190,7 @@ of these roots and continue normally.
 | --- | --- | --- |
 | `cwd` | repository root | Where commands run. |
 | `allow_interactive` | `false` | Permit commands classified as interactive, including SSH. Must be a boolean. Command approval rules still apply; this does not provide an interactive terminal. |
+| `background_commands` | `true` | Expose detached shell commands. Set `false` for a foreground-only shell; the agent itself can still run in the background. |
 | `executor` | `backend: local` | Where commands execute: on the host, or in a Docker container. See [`executor`](#executor). |
 | `command_policy` | none | What happens to each command before it runs: allow, ask for approval, or block. See [Shell command policy](security/shell-command-policy.md). |
 
@@ -237,6 +238,9 @@ back to running on the host.
 | `max_writable_size` | none | Cap on what a call may leave in `writable` paths (`100m`, `1g`, or bytes). Needs `mode: run`. |
 | `tmpfs` | `[]` | Extra tmpfs mounts (`/tmp:rw,size=64m,noexec`). |
 | `exclude` | [secret files](security/sandbox.md#secret-files) | Files blanked inside the container: the real file stays on the host and an empty one is mounted over it. |
+| `prepare_python` | `false` | For a foreground-only Docker shell, create a separate per-run Python environment in an online setup container and run commands in a child-owned offline container. |
+| `setup_command` | uv setup | Trusted setup command for `prepare_python`. The default creates a venv, installs uv, and runs `uv sync --locked` against the project. |
+| `setup_timeout` | `300` | Maximum seconds for Python environment preparation. |
 
 See [Sandbox](security/sandbox.md).
 

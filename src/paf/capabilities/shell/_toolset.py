@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Concatenate, ParamSpec
 
+import anyio
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.tools import AgentDepsT
@@ -113,6 +114,9 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
         on_complete: (
             Callable[[str, str | None, bool, str], Awaitable[None]] | None
         ) = None,
+        background_commands: bool = True,
+        executor_factory: Callable[[], SandboxedExecutor] | None = None,
+        owns_executor: bool = False,
     ) -> None:
         super().__init__()
         self._cwd = cwd.resolve()
@@ -134,6 +138,9 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
         self._env = dict(env) if env is not None else None
         self._denied_env_patterns = list(denied_env_patterns)
         self._executor = executor if executor is not None else LocalProcessExecutor()
+        self._executor_factory = executor_factory
+        self._owns_executor = owns_executor
+        self._background_commands = background_commands
         self._background: dict[str, BackgroundHandle] = {}
         # Durable stores + background queue. Only wired when a `processes_root`
         # is given (the shell capability's default), so callers that just want
@@ -144,7 +151,7 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
         self._agent = agent
         self._shell_cmds: ShellCommandStore | None = None
         self._bg_queue: ShellBackgroundQueue | None = None
-        if self._processes_root is not None:
+        if self._processes_root is not None and background_commands:
             self._shell_cmds = ShellCommandStore.open(
                 str(self._processes_root), agent, conversation_id=self._conversation_id
             )
@@ -162,9 +169,10 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
             raise ValueError("max_output_chars must be a positive integer.")
 
         self.add_function(self.run_command, name="run_command")
-        self.add_function(self.start_command, name="start_command")
-        self.add_function(self.check_command, name="check_command")
-        self.add_function(self.stop_command, name="stop_command")
+        if background_commands:
+            self.add_function(self.start_command, name="start_command")
+            self.add_function(self.check_command, name="check_command")
+            self.add_function(self.stop_command, name="stop_command")
 
     async def for_run(self, ctx: RunContext[AgentDepsT]) -> AbstractToolset[AgentDepsT]:
         """Return a fresh instance per run so cwd and background processes are isolated.
@@ -186,7 +194,14 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
             allow_interactive=self._allow_interactive,
             env=self._env,
             denied_env_patterns=self._denied_env_patterns,
-            executor=self._executor,
+            executor=(
+                self._executor_factory()
+                if self._executor_factory is not None
+                else self._executor
+            ),
+            executor_factory=self._executor_factory,
+            owns_executor=self._executor_factory is not None,
+            background_commands=self._background_commands,
             processes_root=self._processes_root,
             agent=self._agent,
             conversation_id=getattr(ctx, "conversation_id", None),
@@ -249,6 +264,11 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
         self._background.clear()
         if self._bg_queue is not None:
             await self._bg_queue.shutdown()
+        if self._owns_executor:
+            close = getattr(self._executor, "close", None)
+            if close is not None:
+                with anyio.CancelScope(shield=True):
+                    await close()
 
     def _first_denied_operator(self, command: str) -> str | None:
         """Return the first denied operator found in command, or None."""

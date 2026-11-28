@@ -37,6 +37,7 @@ from typing import Any, Protocol
 # capability conforms to them. Behavior is byte-identical (staging + ``os.replace``);
 # the storage seam stays self-contained without coupling to any other capability.
 from paf import config
+from paf.capabilities._secret_files import is_secret_path
 from paf.capabilities._storage._atomic import read_json, write_json_atomic
 
 from ._schema import BlockRef
@@ -140,6 +141,8 @@ class ScanScope:
     def _owned_skipped(self, p: Path) -> bool:
         """Pure-Python fast path: is this path under an owned-skip dir or filename?"""
         rel = p.relative_to(self.root)
+        if is_secret_path(rel):
+            return True
         if any(part in _OWNED_SKIP_DIRS for part in rel.parts):
             return True
         if p.name in _OWNED_SKIP_FILES:
