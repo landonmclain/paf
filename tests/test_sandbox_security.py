@@ -107,6 +107,20 @@ def test_docker_non_root(tmp_path):
     _run(scenario())
 
 
+def test_docker_drops_capabilities_and_disables_new_privileges(tmp_path):
+    async def scenario() -> None:
+        ex = DockerExecutor(mode="run")
+        res = await ex.run("cat /proc/self/status", cwd=tmp_path, env=None, timeout=30)
+        assert res.exit_code == 0
+        fields = dict(
+            line.split(":", 1) for line in res.stdout.splitlines() if ":" in line
+        )
+        assert int(fields["CapEff"].strip(), 16) == 0
+        assert fields["NoNewPrivs"].strip() == "1"
+
+    _run(scenario())
+
+
 def test_docker_malicious_command_contained(tmp_path):
     """A destructive command is contained: it fails and the sandbox still works."""
 

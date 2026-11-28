@@ -125,6 +125,39 @@ def parse_size(value: str | int) -> int:
     return int(match.group(1)) * unit
 
 
+def _reject_hardlinked_exclusions(paths: Sequence[Path]) -> None:
+    """Refuse excluded files with aliases the pathname overlays cannot hide.
+
+    An excluded directory is shadowed as a whole, but an inode within it can
+    also be linked from an unmasked path. Refuse any multiply linked regular
+    file conservatively, including links outside the workspace. The preflight
+    cannot prevent another host process from creating links after this check.
+    """
+
+    def check(path: Path) -> None:
+        try:
+            st = path.lstat()
+        except OSError as exc:
+            raise RuntimeError(f"Cannot inspect excluded path {path}") from exc
+        if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+            raise RuntimeError(
+                f"Excluded file {path} has multiple hardlinks; "
+                "refusing to start the sandbox because an alias could expose it."
+            )
+
+    def fail_walk(exc: OSError) -> None:
+        raise RuntimeError("Cannot inspect an excluded directory") from exc
+
+    for path in paths:
+        check(path)
+        if path.is_dir():
+            for directory, _, files in os.walk(
+                path, followlinks=False, onerror=fail_walk
+            ):
+                for name in files:
+                    check(Path(directory) / name)
+
+
 def _walk(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
     """Every entry under ``root`` (not following symlinks), with its ``lstat``."""
     try:
@@ -532,7 +565,8 @@ class DockerExecutor:
 
         try:
             excluded = find_excluded(cwd, self._exclude, refuse_socket)
-        except RuntimeError:
+            _reject_hardlinked_exclusions(excluded)
+        except (RuntimeError, OSError):
             shutil.rmtree(overlay_root, ignore_errors=True)
             raise
         for host_path in excluded:
@@ -570,6 +604,8 @@ class DockerExecutor:
             self._cpus,
             "--pids-limit",
             str(self._pids_limit),
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
         ]
         if self._read_only:
             args.append("--read-only")

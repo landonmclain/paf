@@ -22,6 +22,7 @@ What the container gets by default:
 | Root filesystem | read-only |
 | User | your own uid:gid, never root |
 | Limits | 1 GB memory, 1 CPU, 256 processes |
+| Privileges | Linux capabilities dropped; gaining new privileges disabled |
 | Workspace | `cwd`, mounted at `/workspace` |
 | Docker socket | never mounted: a sandboxed `docker` command can't reach the host daemon |
 | Credential files | blanked (see [below](#secret-files)) |
@@ -95,6 +96,14 @@ files are legitimate CA bundles.
 
 The model is told that blanked or refused files tell it nothing about their
 contents, so it doesn't report a real `.env` as "empty".
+
+Before mounting exclusions, the Docker executor refuses to start if an excluded
+regular file has more than one hardlink, including a file inside an excluded
+directory. An alias could otherwise expose the same content through a path the
+overlay does not hide. This is a conservative startup check, not protection
+against host-side changes after the check: do not create aliases or new secret
+files in the mounted workspace while a sandbox is running. The file tools and
+other host-side capabilities have their own access rules.
 
 ## Host-side file tools
 
