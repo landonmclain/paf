@@ -255,13 +255,16 @@ async def _notify_agent(
         ok=ok,
         detail=detail,
     ):
-        started = session.notify(notify_message(run_id, detail))
-    # Only when the notify actually STARTED a new turn (idle lane) do we signal
-    # the conversation-lane process feed so the UI re-attaches and streams the
-    # model response. When it was steered into a live turn, that turn is already
-    # streaming to the UI, so no signal is needed.
-    if started is None:
-        await _emit_turn_started(agent, conversation_id, run_id)
+        # When the notify starts a new turn (now, or after a settling turn
+        # clears) signal the conversation-lane process feed so the UI
+        # re-attaches and streams the model response. A notify steered into a
+        # live turn is already streaming to the UI, so it gets no signal.
+        session.notify(
+            notify_message(run_id, detail),
+            on_started=functools.partial(
+                _emit_turn_started, agent, conversation_id, run_id
+            ),
+        )
 
 
 # Agent-chosen pushes (the `send_push` tool) share one rate-limit / dedupe state
@@ -325,16 +328,16 @@ async def _scheduled_run_turn(agent: str, cid: str, content: str, run_id: str) -
     queue's cid), so strip it before the registry lookup — otherwise we build a
     new session keyed on the prefixed id instead of the real lane.
 
-    When the notify actually STARTED a new turn (idle lane), signal the
-    conversation-lane process feed so the UI re-attaches and streams the model
-    response live (mirrors ``_notify_agent``); a steered notify is already part
-    of a streaming turn, so no signal is needed.
+    When the notify starts a new turn, signal the conversation-lane process
+    feed so the UI re-attaches and streams the model response live (mirrors
+    ``_notify_agent``); a steered notify is already part of a streaming turn,
+    so no signal is needed.
     """
     raw_cid = cid.split(":", 1)[1] if ":" in cid else cid
     session = await _get_session(raw_cid, agent, activity=True)
-    started = session.notify(content)
-    if started is None:
-        await _emit_turn_started(agent, cid, run_id)
+    session.notify(
+        content, on_started=functools.partial(_emit_turn_started, agent, cid, run_id)
+    )
 
 
 async def _emit_turn_started(agent: str, conversation_id: str, run_id: str) -> None:
@@ -1085,7 +1088,7 @@ async def processes_stream(
 
 
 def _process_response(
-    feed: Callable[[Any, str | None, Request], AsyncIterator[str]],
+    feed: Callable[..., AsyncIterator[str]],
     conversation_id: str | None,
     agent: str,
     lane: str,
@@ -1106,13 +1109,30 @@ def _process_response(
             scope = session.scoped_id(conversation_id) or conversation_id
         if lane_bg is None:
             return
-        async for frame in feed(lane_bg, scope, request):
+        # A conversation feed that connects while a turn runs (a reconnect
+        # missed its live `turn:` frame) is told to re-attach.
+        has_turn = (
+            (lambda: session.current_turn is not None)
+            if lane == "conversation"
+            else None
+        )
+        async for frame in feed(lane_bg, scope, request, has_turn=has_turn):
             yield frame
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
-def _process_feed(bg: Any, scope: str | None, request: Request) -> AsyncIterator[str]:
+PROCESS_FEED_KEEPALIVE_SECONDS = 15.0
+"""Idle seconds before the process feed sends an SSE keepalive comment."""
+
+
+def _process_feed(
+    bg: Any,
+    scope: str | None,
+    request: Request,
+    *,
+    has_turn: Callable[[], bool] | None = None,
+) -> AsyncIterator[str]:
     """Stream background-process frames for one lane, never tying to a turn.
 
     On connect: restore the lane's current task history (terminal + active
@@ -1120,6 +1140,12 @@ def _process_feed(bg: Any, scope: str | None, request: Request) -> AsyncIterator
     feed stays open until the client disconnects — no turn-end sentinel.
     ``scope`` is the conversation id for the conversation lane, or None for the
     agent lane (which reads all agent-scoped rows).
+
+    ``turn:`` frames are live-only, so a client that was reconnecting when one
+    fired would never re-attach. Once subscribed, the feed sends one ``turn:``
+    frame if ``has_turn()`` reports a running turn. While idle it sends an SSE
+    comment every :data:`PROCESS_FEED_KEEPALIVE_SECONDS`, so a dropped
+    connection is noticed (and reconnected) rather than silently missing frames.
     """
 
     async def _inner() -> AsyncIterator[str]:
@@ -1240,6 +1266,8 @@ def _process_feed(bg: Any, scope: str | None, request: Request) -> AsyncIterator
                     )
 
             sub = emitter.on_any(_on_task)
+            if has_turn is not None and has_turn():
+                _publish(("turn", {"run_id": "running"}))
 
         # Watch for the client disconnecting. This feed is intentionally
         # never-ending ("no turn-end sentinel"), so without a disconnect signal
@@ -1262,7 +1290,13 @@ def _process_feed(bg: Any, scope: str | None, request: Request) -> AsyncIterator
 
         try:
             while True:
-                frame = await q.get()
+                try:
+                    frame = await asyncio.wait_for(
+                        q.get(), timeout=PROCESS_FEED_KEEPALIVE_SECONDS
+                    )
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
                 if frame is None:
                     break
                 yield _frame(*frame)
