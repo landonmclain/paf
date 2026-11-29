@@ -18,8 +18,7 @@ from paf.capabilities.subagents._roster import LeafBuildSnapshot
 from paf.capabilities.web._toolset import SEARCH_BACKENDS
 from paf.config import SPECS_DIR
 from paf.project_roots import ProjectRootError, ProjectRootPolicy, with_project_root
-from paf.providers.ollama import model_with_client as ollama_model_with_client
-from paf.providers.openrouter import model_with_client
+from paf.providers import resolve_model
 
 DEFAULT_SPEC_DIRECTORY = SPECS_DIR
 
@@ -1275,24 +1274,12 @@ def build_agent(
     runtime_configs = deepcopy(snapshot.runtime_configs)
     if project_root is not None:
         runtime_configs = with_project_root(runtime_configs, project_root)
-    # Bounded-timeout OpenRouter client for `openrouter:` models (see
-    # providers/openrouter.py); falls back to the plain string when no key.
-    if (
-        "model" not in overrides
-        and isinstance(spec.model, str)
-        and spec.model.startswith("openrouter:")
-    ):
-        custom_model = model_with_client(spec.model.split(":", 1)[1])
-        if custom_model is not None:
-            overrides["model"] = custom_model
-    # Bounded-timeout local client for `ollama:` models (see
-    # providers/ollama.py).
-    if (
-        "model" not in overrides
-        and isinstance(spec.model, str)
-        and spec.model.startswith("ollama:")
-    ):
-        overrides["model"] = ollama_model_with_client(spec.model.split(":", 1)[1])
+    # Bounded-timeout clients for `openrouter:` / `ollama:` models (see
+    # providers/resolve.py); other models keep the spec's plain string.
+    if "model" not in overrides:
+        resolved = resolve_model(spec.model)
+        if resolved is not None and not isinstance(resolved, str):
+            overrides["model"] = resolved
     return Agent.from_spec(
         spec,
         # Resolve the agent kind's allowlist to the capability TYPES the loader

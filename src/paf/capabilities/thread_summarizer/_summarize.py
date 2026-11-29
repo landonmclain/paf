@@ -214,6 +214,7 @@ async def summarize_span(span: list, conversation_id: str | None) -> BeatsRecord
     from pydantic_ai import Agent
 
     from paf.degeneration_guard import run_guarded
+    from paf.providers import resolve_model
 
     cfg = _summarizer_spec_config()
     if cfg is not None:
@@ -225,7 +226,7 @@ async def summarize_span(span: list, conversation_id: str | None) -> BeatsRecord
             5,
         )
     agent = Agent(
-        model,
+        resolve_model(model),
         name="thread-summarizer",
         output_type=BeatsRecord,
         model_settings=model_settings,

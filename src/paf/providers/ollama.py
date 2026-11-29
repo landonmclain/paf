@@ -24,22 +24,13 @@ import os
 from openai import AsyncOpenAI
 from openai import Timeout as OpenAITimeout
 from pydantic_ai.models.ollama import OllamaModel
-from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.ollama import OllamaProvider
+
+from paf.providers._profiles import THINKING_PROFILE
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 OLLAMA_CLIENT_TIMEOUT_S = 120.0
 OLLAMA_CLIENT_CONNECT_S = 5.0
-
-# Past thinking goes back to the server in the assistant message's
-# ``reasoning_content`` field, not as inline ``<think>`` text. A server that drops
-# historical ``reasoning_content`` (Strata does by default) then keeps old
-# reasoning out of the prompt; sent inline, it is replayed on every step (about
-# 73% of one long agent turn's tokens) and compaction cannot trim it.
-_THINKING_PROFILE = OpenAIModelProfile(
-    openai_chat_send_back_thinking_parts="field",
-    openai_chat_thinking_field="reasoning_content",
-)
 
 
 def model_with_client(model_name: str) -> OllamaModel:
@@ -65,5 +56,5 @@ def model_with_client(model_name: str) -> OllamaModel:
     return OllamaModel(
         model_name,
         provider=OllamaProvider(openai_client=client),
-        profile=_THINKING_PROFILE,
+        profile=THINKING_PROFILE,
     )
