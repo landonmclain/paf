@@ -54,6 +54,13 @@ class FileSystem(AbstractCapability[AgentDepsT]):
     Set to an empty list to disable protection.
     """
 
+    read_only: bool = False
+    """Expose only the read tools (no `write_file`, `edit_file`, `create_directory`).
+
+    Other capabilities (shell, Python, git) can still change files; this
+    narrows the file tools only.
+    """
+
     max_read_lines: int = 2000
     """Maximum number of lines returned by a single `read_file` call."""
 
@@ -102,6 +109,7 @@ class FileSystem(AbstractCapability[AgentDepsT]):
             allowed_patterns=self.allowed_patterns,
             denied_patterns=self.denied_patterns,
             protected_patterns=self.protected_patterns,
+            read_only=self.read_only,
             max_read_lines=self.max_read_lines,
             max_search_results=self.max_search_results,
             max_find_results=self.max_find_results,

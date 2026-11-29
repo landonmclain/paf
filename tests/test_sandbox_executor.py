@@ -9,6 +9,7 @@ functions that drive async scenarios via ``asyncio.run(...)``.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 
@@ -142,6 +143,43 @@ def test_docker_overlay_refuses_host_socket(tmp_path):
         ex._overlay_mounts(tmp_path)
 
 
+def test_docker_refuses_hardlink_to_excluded_file(tmp_path):
+    secret = tmp_path / ".env"
+    secret.write_text("test secret")
+    os.link(secret, tmp_path / "ordinary.txt")
+    ex = DockerExecutor(exclude=[".env"])
+    with pytest.raises(RuntimeError, match="multiple hardlinks"):
+        ex._overlay_mounts(tmp_path)
+
+
+def test_docker_refuses_hardlink_to_file_inside_excluded_directory(tmp_path):
+    protected = tmp_path / ".git"
+    protected.mkdir()
+    secret = protected / "config"
+    secret.write_text("test secret")
+    os.link(secret, tmp_path / "ordinary.txt")
+    ex = DockerExecutor(exclude=[".git"])
+    with pytest.raises(RuntimeError, match="multiple hardlinks"):
+        ex._overlay_mounts(tmp_path)
+
+
+def test_docker_allows_hardlinks_unrelated_to_excluded_files(tmp_path):
+    (tmp_path / ".env").write_text("test secret")
+    source = tmp_path / "source.txt"
+    source.write_text("ordinary data")
+    os.link(source, tmp_path / "copy.txt")
+    ex = DockerExecutor(exclude=[".env"])
+    _, overlay_root = ex._overlay_mounts(tmp_path)
+    assert overlay_root is not None
+    shutil.rmtree(overlay_root)
+
+
+def test_docker_base_args_drop_capabilities_and_new_privileges():
+    args = DockerExecutor()._base_run_args("run")
+    assert "--cap-drop=ALL" in args
+    assert "--security-opt=no-new-privileges" in args
+
+
 # --- DockerExecutor (skipped when Docker is unavailable) -----------------------
 def _docker_available() -> bool:
     if shutil.which("docker") is None:
@@ -177,14 +215,17 @@ def test_docker_run_captures_output(tmp_path):
 def test_docker_exec_mode_persists_state(tmp_path):
     async def scenario() -> None:
         ex = DockerExecutor(mode="exec")
-        await ex.run(
-            "echo one > /workspace/state.txt", cwd=tmp_path, env=None, timeout=30.0
-        )
-        res = await ex.run(
-            "cat /workspace/state.txt", cwd=tmp_path, env=None, timeout=30.0
-        )
-        assert res.exit_code == 0
-        assert "one" in res.stdout
+        try:
+            await ex.run(
+                "echo one > /workspace/state.txt", cwd=tmp_path, env=None, timeout=30.0
+            )
+            res = await ex.run(
+                "cat /workspace/state.txt", cwd=tmp_path, env=None, timeout=30.0
+            )
+            assert res.exit_code == 0
+            assert "one" in res.stdout
+        finally:
+            await ex.close()
 
     _run(scenario())
 

@@ -39,6 +39,7 @@ from pydantic_ai_harness.tool_output_limits import (
 from pydantic_ai_harness.warn_on_cache_busts import WarnOnCacheBusts
 
 from paf.approvals import ApprovalBroker, approvals_available
+from paf.capabilities._git_hooks import hook_protected_patterns
 from paf.capabilities._mcp import tolerant
 from paf.capabilities._sandbox import (
     DockerExecutor,
@@ -52,6 +53,7 @@ from paf.capabilities.browser import Browser as _Browser
 from paf.capabilities.codebase_map import CodebaseMap as _CodebaseMap
 from paf.capabilities.compaction import build_compaction
 from paf.capabilities.fs import FileSystem as _FileSystem
+from paf.capabilities.fs._capability import _DEFAULT_PROTECTED
 from paf.capabilities.git import Git as _Git
 from paf.capabilities.guardrails.gating_policy import make_gating_guard, parse_policy
 from paf.capabilities.guardrails.secret_handles import (
@@ -232,7 +234,8 @@ def _build_filesystem(
     Rooting at PROJECT_ROOT lets the model work with repo files (read/write/
     edit/list/search/find) while the harness toolset's traversal prevention +
     protected-pattern defaults (`.git/`, `.env`, keys, secrets read-only) keep it
-    confined and safe.
+    confined and safe. Git hook directories (``_git_hooks.py``) are read-only too,
+    since git runs their scripts on the host.
 
     `filesystem_config` is the spec's top-level ``filesystem:`` block (see
     ``specs._spec_filesystem_config``): ``root_dir`` overrides the default
@@ -242,7 +245,8 @@ def _build_filesystem(
     paths the tools refuse to read OR write, list or search, and
     ``deny_secret_files: true`` adds the shared credential-file set
     (``_secret_files.py``, the same one the Docker sandbox blanks) at any depth.
-    Both are opt-in per spec; the default policy is unchanged.
+    Both are opt-in per spec; the default policy is unchanged. ``read_only:
+    true`` drops the write tools entirely.
     """
     root_dir = PROJECT_ROOT
     if (
@@ -257,7 +261,17 @@ def _build_filesystem(
         if filesystem_config.get("deny_secret_files") is True:
             denied += fs_denied_patterns()
     return _FileSystem(
-        root_dir=root_dir, expose_root=expose_root, denied_patterns=denied
+        root_dir=root_dir,
+        expose_root=expose_root,
+        denied_patterns=denied,
+        protected_patterns=[
+            *_DEFAULT_PROTECTED,
+            *hook_protected_patterns(root_dir),
+        ],
+        read_only=(
+            isinstance(filesystem_config, dict)
+            and filesystem_config.get("read_only") is True
+        ),
     )
 
 
@@ -413,8 +427,43 @@ def _build_shell(
     ):
         cwd = Path(os.path.expanduser(shell_config["cwd"]))
     executor = None
+    executor_factory = None
     if isinstance(shell_config, dict):
-        executor = _resolve_shell_executor(shell_config.get("executor"))
+        executor_config = shell_config.get("executor") or {}
+        if executor_config.get("prepare_python") is True:
+            if executor_config.get("backend") != "docker":
+                raise ValueError("prepare_python requires the Docker backend")
+            if shell_config.get("background_commands", True) is not False:
+                raise ValueError("prepare_python requires background_commands: false")
+            from paf.capabilities._sandbox._coding import CodingDockerExecutor
+
+            def make_coding_executor() -> CodingDockerExecutor:
+                kwargs = {
+                    key: executor_config[key]
+                    for key in (
+                        "image",
+                        "setup_command",
+                        "setup_timeout",
+                        "memory",
+                        "cpus",
+                        "pids_limit",
+                    )
+                    if key in executor_config
+                }
+                return CodingDockerExecutor(
+                    exclude=(
+                        *DEFAULT_EXCLUDE,
+                        ".venv",
+                        "venv",
+                        *executor_config.get("exclude", ()),
+                    ),
+                    **kwargs,
+                )
+
+            executor_factory = make_coding_executor
+            executor = make_coding_executor()
+        else:
+            executor = _resolve_shell_executor(executor_config)
     command_policy = None
     if isinstance(shell_config, dict) and shell_config.get("command_policy"):
         command_policy = parse_command_policy(shell_config["command_policy"])
@@ -423,11 +472,23 @@ def _build_shell(
         allow_interactive = shell_config["allow_interactive"]
         if not isinstance(allow_interactive, bool):
             raise ValueError("shell.allow_interactive must be a boolean")
+    default_timeout = (
+        float(shell_config["default_timeout"])
+        if isinstance(shell_config, dict) and "default_timeout" in shell_config
+        else _Shell.default_timeout
+    )
     return _Shell(
         cwd=cwd,
         executor=executor,
+        executor_factory=executor_factory,
         command_policy=command_policy,
         allow_interactive=allow_interactive,
+        default_timeout=default_timeout,
+        background_commands=(
+            shell_config.get("background_commands", True)
+            if isinstance(shell_config, dict)
+            else True
+        ),
         processes_root=str(PROCESSES_DIR),
         agent=agent_name or "demo_assistant",
         on_complete=on_complete,

@@ -107,6 +107,67 @@ def test_docker_non_root(tmp_path):
     _run(scenario())
 
 
+def test_docker_drops_capabilities_and_disables_new_privileges(tmp_path):
+    async def scenario() -> None:
+        ex = DockerExecutor(mode="run")
+        res = await ex.run("cat /proc/self/status", cwd=tmp_path, env=None, timeout=30)
+        assert res.exit_code == 0
+        fields = dict(
+            line.split(":", 1) for line in res.stdout.splitlines() if ":" in line
+        )
+        assert int(fields["CapEff"].strip(), 16) == 0
+        assert fields["NoNewPrivs"].strip() == "1"
+
+    _run(scenario())
+
+
+def test_exec_timeout_removes_container_and_allows_new_command(tmp_path):
+    async def scenario() -> None:
+        ex = DockerExecutor(mode="exec")
+        try:
+            result = await ex.run("sleep 30", cwd=tmp_path, env=None, timeout=1)
+            assert result.timed_out
+            assert ex._container_id is None
+            again = await ex.run("echo ready", cwd=tmp_path, env=None, timeout=30)
+            assert again.stdout.strip() == "ready"
+        finally:
+            await ex.close()
+
+    _run(scenario())
+
+
+def test_exec_cancellation_removes_the_container(tmp_path):
+    async def scenario() -> None:
+        ex = DockerExecutor(mode="exec")
+        task = asyncio.create_task(
+            ex.run("sleep 60", cwd=tmp_path, env=None, timeout=90)
+        )
+        try:
+            for _ in range(100):
+                if ex._container_id is not None:
+                    break
+                await asyncio.sleep(0.1)
+            assert ex._container_id is not None
+            name = ex._container_name
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert ex._container_id is None
+            result = subprocess.run(
+                ["docker", "ps", "-a", "-q", "--filter", f"name={name}"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert not result.stdout.strip()
+        finally:
+            if not task.done():
+                task.cancel()
+            await ex.close()
+
+    _run(scenario())
+
+
 def test_docker_malicious_command_contained(tmp_path):
     """A destructive command is contained: it fails and the sandbox still works."""
 

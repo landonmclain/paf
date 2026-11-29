@@ -159,7 +159,7 @@ def test_notify_span_is_a_new_trace_in_the_conversation_session(
     seen: dict[str, Any] = {}
 
     class FakeSession:
-        def notify(self, message: str) -> str:
+        def notify(self, message: str, **_: object) -> str:
             seen["message"] = message
             seen["span"] = trace.get_current_span()
             return "enqueue-1"  # steered into a live run -> no turn_started emit

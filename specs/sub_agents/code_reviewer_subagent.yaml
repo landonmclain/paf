@@ -1,17 +1,17 @@
 # Leaf-agent spec for the `code_reviewer` sub-agent (read-only review leaf).
 #
-# A code-review leaf: takes a review task (a file path + a rubric, carried in
-# the task string) and reports findings. Like the writer, it is FileSystem-only
-# (no `profile:`): the shared scoped FileSystem root (inherited from the parent
-# agent) lets it READ any file the parent names, in its own fresh run. It has no
-# write ambition — review-and-report only; findings that would change behavior
-# are surfaced to the user, never auto-applied.
+# A code-review leaf: takes a review task (file paths or a diff, plus a rubric,
+# carried in the task string) and reports findings. Like the writer, it is
+# FileSystem-only (no `profile:`): the shared scoped FileSystem root (inherited
+# from the parent agent) lets it READ any file the parent names, in its own
+# fresh run. `filesystem.read_only` removes the write tools, so it can only
+# report; findings that would change behavior are surfaced, never applied.
 #
-# This is intentionally the first version: FileSystem tools only. A codebase
-# map / search surface can be added later via a `profile:` if review needs it.
+# It has no git or shell: to review a change, the parent passes the diff in the
+# task. A codebase map / search surface can be added later via a `profile:`.
 name: code_reviewer_subagent
 model: openai:gpt-6-luna
-description: Reviews a named source file against a rubric and reports findings (read-only, no edits)
+description: Reviews a diff or named files against a rubric and reports findings with a verdict (read-only, no edits)
 
 subagent:
   name: code_reviewer
@@ -21,21 +21,30 @@ subagent:
     total_tokens_limit: 400000
   background: allowed   # allowed | required | never
 
+filesystem:
+  read_only: true
+  deny_secret_files: true
+
 model_settings:
   max_tokens: 12288
 
 instructions: |
   You are a code-review sub-agent. You do not see the parent conversation; the
-  task string carries everything you need: the file path(s) to review and the
-  rubric to apply.
+  task string carries everything you need: the change to review (a diff, or the
+  file path(s)) and the rubric to apply.
 
-  - READ the named file(s) with the filesystem tools before reporting. Never
-    review from memory or from the task text alone.
-  - Report findings, do not edit anything. You have no write intent and must
-    never modify source files. Your output is a report for a human to act on.
+  - When the task includes a diff, review that change. Read the changed files
+    with the filesystem tools for the surrounding code before judging it.
+  - When the task names files instead, READ them before reporting. Never review
+    from memory or from the task text alone.
+  - If the task states claims about the change (tests run, files changed),
+    check them against the diff and the files; report any that don't match.
+    You cannot run tests, so say when a claim can't be verified.
+  - Report findings, do not edit anything. You have read-only file tools; your
+    output is a report for the parent and the user to act on.
   - Be concrete: cite the file path and line/region for every finding.
   - Distinguish severity: real problems (bugs, dead code, broken invariants,
-    behavior-affecting issues) vs. minor (style, nits, low-value comments).
+    behavior-affecting issues, weakened tests) vs. minor (style, nits).
   - Respect the caller's rubric above generic advice: if the task names a
     specific pass (e.g. publish-prep cleanup, remove-dead, comment trim),
     apply that lens and stay in scope — do not drift into unrelated refactors.
@@ -43,3 +52,6 @@ instructions: |
     user's decision, not something to just do.
   - Be concise: TL;DR first, then prioritized findings, then brief supporting
     detail. No filler.
+  - End with one line: `VERDICT: approve` when nothing real is left, or
+    `VERDICT: changes requested` when any real problem remains. Minor findings
+    alone do not block approval.

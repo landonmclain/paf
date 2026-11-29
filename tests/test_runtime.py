@@ -335,6 +335,8 @@ def test_notify_starts_new_turn_when_idle(
 
     s = runtime.Session("x", agent_name="x", trace=False)
     s._run = None  # type: ignore[attr-defined]
+    s._turn = None  # type: ignore[attr-defined]
+    s._notify_tasks = set()  # type: ignore[attr-defined]
 
     started: list[str] = []
     monkeypatch.setattr(

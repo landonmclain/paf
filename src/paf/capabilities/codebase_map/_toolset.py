@@ -31,6 +31,8 @@ from pathlib import Path
 
 from pydantic_ai.toolsets import FunctionToolset
 
+from paf.capabilities._secret_files import is_secret_path
+
 from ._block import BlockRef
 from ._overview import build_overview, load_overview
 from ._retrieval import LexicalRetrieval
@@ -509,8 +511,10 @@ class CodebaseMapToolset(FunctionToolset):
 
         Returns ``None`` if the file does not exist.
         """
-        self._ensure_fresh()
         file_part, _, line_part = block_ref.partition(":")
+        if is_secret_path(file_part):
+            return None
+        self._ensure_fresh()
         span: Span = Span()
         if line_part:
             try:
@@ -527,8 +531,10 @@ class CodebaseMapToolset(FunctionToolset):
         # then cross the storage seam: the backend reads the exact source bytes.
         full = (self._scan_root / file_part).resolve()
         try:
-            full.relative_to(self._scan_root)
+            relative = full.relative_to(self._scan_root)
         except ValueError:
+            return None
+        if is_secret_path(relative):
             return None
         ref = BlockRef(file=str(full), span=span)
         text = self._storage.read_block(ref)

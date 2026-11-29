@@ -347,6 +347,23 @@ def test_coding_and_filesystem_only_leaves_follow_project(tmp_path, monkeypatch)
             assert Path(found["CodebaseMap"].scan_root) == tmp_path
 
 
+def test_coding_leaf_keeps_parent_filesystem_restrictions(tmp_path, monkeypatch):
+    from paf.capabilities.subagents import load_leaf
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    leaf = load_leaf(
+        "coding_subagent",
+        store=None,
+        filesystem_config={"root_dir": str(tmp_path), "denied_patterns": ["private/*"]},
+        project_root=tmp_path,
+    )
+    caps = leaf.agent.root_capability.capabilities
+    fs = next(cap for cap in caps if type(cap).__name__ == "FileSystem")
+    assert "private/*" in fs.denied_patterns
+    assert ".venv/*" in fs.denied_patterns
+    assert ".env" in fs.denied_patterns
+
+
 def test_leaf_rebuild_uses_loaded_spec_snapshot(tmp_path):
     from paf.capabilities.subagents import load_leaf
 

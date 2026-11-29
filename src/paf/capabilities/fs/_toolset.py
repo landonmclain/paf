@@ -307,9 +307,11 @@ class FileSystemToolset(FunctionToolset[AgentDepsT]):
         max_search_total_bytes: int,
         walk_visit_budget: int = _WALK_VISIT_BUDGET,
         expose_root: bool = True,
+        read_only: bool = False,
     ) -> None:
         super().__init__()
         self._expose_root = expose_root
+        self._read_only = read_only
         self._root = root_dir.resolve()
         self._real_root = Path(os.path.realpath(self._root))
         self._allowed_patterns = list(allowed_patterns)
@@ -324,8 +326,13 @@ class FileSystemToolset(FunctionToolset[AgentDepsT]):
         self._walk_visit_budget = walk_visit_budget
 
         self.add_function(self.read_file, name="read_file", retries=_FS_TOOL_RETRIES)
-        self.add_function(self.write_file, name="write_file", retries=_FS_TOOL_RETRIES)
-        self.add_function(self.edit_file, name="edit_file", retries=_FS_TOOL_RETRIES)
+        if not read_only:
+            self.add_function(
+                self.write_file, name="write_file", retries=_FS_TOOL_RETRIES
+            )
+            self.add_function(
+                self.edit_file, name="edit_file", retries=_FS_TOOL_RETRIES
+            )
         self.add_function(
             self.list_directory, name="list_directory", retries=_FS_TOOL_RETRIES
         )
@@ -333,9 +340,10 @@ class FileSystemToolset(FunctionToolset[AgentDepsT]):
             self.search_files, name="search_files", retries=_FS_TOOL_RETRIES
         )
         self.add_function(self.find_files, name="find_files", retries=_FS_TOOL_RETRIES)
-        self.add_function(
-            self.create_directory, name="create_directory", retries=_FS_TOOL_RETRIES
-        )
+        if not read_only:
+            self.add_function(
+                self.create_directory, name="create_directory", retries=_FS_TOOL_RETRIES
+            )
         self.add_function(self.file_info, name="file_info", retries=_FS_TOOL_RETRIES)
 
     @property
@@ -389,6 +397,11 @@ class FileSystemToolset(FunctionToolset[AgentDepsT]):
         `_is_accessible`. Denied and protected patterns continue to gate the
         root.
         """
+        # The write tools aren't registered when read-only; this refuses a
+        # direct call to one of their methods as well.
+        if write and self._read_only:
+            raise PermissionError("The file tools are read-only.")
+
         if write and self._protected_patterns:
             matched = self._first_matching_pattern(path, self._protected_patterns)
             if matched:

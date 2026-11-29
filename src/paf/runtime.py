@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -37,6 +37,7 @@ from pydantic_ai.exceptions import (
     ModelHTTPError,
     RunCancelled,
     UnexpectedModelBehavior,
+    UserError,
 )
 from pydantic_ai.messages import (
     ModelRequest,
@@ -395,6 +396,9 @@ TurnOutcome = Literal["ok", "error", "stopped", "aborted"]
 cancelled it (graceful, via the cancellation token); ``aborted`` the turn task was
 hard-cancelled (idle reaper / session close / shutdown)."""
 
+OnTurnStarted = Callable[[], Coroutine[Any, Any, None]]
+"""Called by :meth:`Session.notify` when the message it delivers starts a turn."""
+
 _ANSWER_CAP = 600  # chars of the final answer kept for settle notifications
 
 
@@ -696,6 +700,10 @@ class Session:
         self._run: Any = None
         # Session-owned running turn handle (durable turns). None when idle.
         self._turn: TurnHandle | None = None
+        # Notifies that arrived while a turn was starting or settling (no live
+        # run to steer into): delivered as the next turn when it clears.
+        self._deferred_notifies: list[tuple[str, OnTurnStarted | None]] = []
+        self._notify_tasks: set[asyncio.Task[None]] = set()
 
     def _make_agent(self, project_root: Path | None) -> Agent[Any, Any]:
         return build_agent(
@@ -1255,9 +1263,33 @@ class Session:
         return result
 
     def _clear_turn(self, handle: TurnHandle) -> None:
-        """Drop the owned-turn ref once its pump settles (idempotent)."""
-        if self._turn is handle:
-            self._turn = None
+        """Drop the owned-turn ref once its pump settles (idempotent).
+
+        Notifies deferred while this turn was starting or settling become the
+        next turn, unless the turn was aborted (the server is shutting down).
+        """
+        if self._turn is not handle:
+            return
+        self._turn = None
+        deferred = getattr(self, "_deferred_notifies", None)
+        if not deferred or handle.outcome == "aborted":
+            return
+        self._deferred_notifies = []
+        self._start_notify_turn(
+            "\n\n".join(content for content, _ in deferred),
+            [on_started for _, on_started in deferred],
+        )
+
+    def _start_notify_turn(
+        self, content: str, callbacks: list[OnTurnStarted | None]
+    ) -> None:
+        self.start_turn(content, origin="notify")
+        for on_started in callbacks:
+            if on_started is None:
+                continue
+            task = asyncio.get_running_loop().create_task(on_started())
+            self._notify_tasks.add(task)
+            task.add_done_callback(self._notify_tasks.discard)
 
     # -- steering / control ---------------------------------------------------
 
@@ -1289,7 +1321,9 @@ class Session:
             return None
         return run.enqueue(content, priority=priority)
 
-    def notify(self, content: str) -> str | None:
+    def notify(
+        self, content: str, *, on_started: OnTurnStarted | None = None
+    ) -> str | None:
         """Deliver an automated completion message (steer), never a raw stream.
 
         Background-process completion notifications ride this single gate: if an
@@ -1298,18 +1332,29 @@ class Session:
         becomes a new message (a fresh detached turn via ``start_turn``). The
         liveness key is a live ``AgentRun``, NOT whether a turn handle exists
         (``_turn``): ``enqueue`` drops the message when no run is live, and
-        ``start_turn`` re-attaches and ignores the prompt when a turn exists —
-        so keying off ``_turn`` would silently lose the notify in the start/
-        settle windows. Synchronous check-and-act (no await between the check
-        and the act) so it cannot race a concurrent ``start_turn``, and it never
-        calls ``stream()`` directly (which would clobber ``_token``/``_run``/
-        ``history`` on a live turn). Returns the ``enqueue_id`` when steered,
-        or ``None`` when a new turn was started.
+        ``start_turn`` re-attaches and ignores the prompt when a turn exists.
+        So a message that arrives while a turn exists without a live run (it is
+        starting up or settling, or its run just ended) is deferred and becomes
+        the next turn once this one clears. Synchronous check-and-act (no await
+        between the check and the act) so it cannot race a concurrent
+        ``start_turn``, and it never calls ``stream()`` directly (which would
+        clobber ``_token``/``_run``/``history`` on a live turn).
+
+        Returns the ``enqueue_id`` when steered, or ``None`` when the message
+        started a new turn now or will start one later. ``on_started`` is
+        called (as a task) when that new turn starts, so a transport can tell
+        its clients to attach; it is not called for a steered message.
         """
         run = self._run
         if run is not None:
-            return run.enqueue(content, priority="asap")
-        self.start_turn(content, origin="notify")
+            try:
+                return run.enqueue(content, priority="asap")
+            except UserError:
+                pass  # the run has ended; the turn is settling
+        if self._turn is not None:
+            self._deferred_notifies.append((content, on_started))
+            return None
+        self._start_notify_turn(content, [on_started])
         return None
 
     # -- observability lifecycle ---------------------------------------------

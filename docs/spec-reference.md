@@ -109,13 +109,15 @@ See [Approvals](security/approvals.md).
 The file tools (`read_file`, `write_file`, `edit_file`, `list_directory`,
 `search_files`, `find_files`, `file_info`, `create_directory`). They are always
 confined to `root_dir`: no `..` traversal, no escaping through symlinks, and
-`.git/`, `.env` and key files are read-only.
+`.git/`, `.env`, key files and [git hook directories](security/sandbox.md#git-hooks)
+are read-only.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `root_dir` | repository root | The only directory the tools can reach. |
 | `deny_secret_files` | `false` | Refuse to read, write, list or search credential files at any depth (`.env*`, keys, `.ssh/`, …; [the list](security/sandbox.md#secret-files)). |
 | `denied_patterns` | `[]` | Extra globs (relative to the root) the tools refuse entirely. |
+| `read_only` | `false` | Offer only the read tools: no `write_file`, `edit_file` or `create_directory`. Shell, Python and git can still change files. A subagent leaf inherits `true` from its parent and can't turn it off. |
 
 ### `git`
 
@@ -190,6 +192,8 @@ of these roots and continue normally.
 | --- | --- | --- |
 | `cwd` | repository root | Where commands run. |
 | `allow_interactive` | `false` | Permit commands classified as interactive, including SSH. Must be a boolean. Command approval rules still apply; this does not provide an interactive terminal. |
+| `background_commands` | `true` | Expose detached shell commands. Set `false` for a foreground-only shell; the agent itself can still run in the background. |
+| `default_timeout` | `30` | Seconds a `run_command` call may run when the model doesn't ask for more. Must be a positive number. |
 | `executor` | `backend: local` | Where commands execute: on the host, or in a Docker container. See [`executor`](#executor). |
 | `command_policy` | none | What happens to each command before it runs: allow, ask for approval, or block. See [Shell command policy](security/shell-command-policy.md). |
 
@@ -237,6 +241,9 @@ back to running on the host.
 | `max_writable_size` | none | Cap on what a call may leave in `writable` paths (`100m`, `1g`, or bytes). Needs `mode: run`. |
 | `tmpfs` | `[]` | Extra tmpfs mounts (`/tmp:rw,size=64m,noexec`). |
 | `exclude` | [secret files](security/sandbox.md#secret-files) | Files blanked inside the container: the real file stays on the host and an empty one is mounted over it. |
+| `prepare_python` | `false` | For a foreground-only Docker shell, create a separate per-run Python environment in an online setup container and run commands in a child-owned offline container. |
+| `setup_command` | uv setup | Trusted setup command for `prepare_python`. The default creates a venv, installs uv, and runs `uv sync --locked` against the project. |
+| `setup_timeout` | `300` | Maximum seconds for Python environment preparation. |
 
 See [Sandbox](security/sandbox.md).
 

@@ -148,6 +148,12 @@ class Shell(AbstractCapability[AgentDepsT]):
     at construction, per 'the model proposes, the runtime executes'.
     """
 
+    executor_factory: Callable[[], SandboxedExecutor] | None = None
+    """Optional factory for a run-owned executor, closed when the run exits."""
+
+    background_commands: bool = True
+    """Whether to expose and supervise detached shell commands."""
+
     processes_root: str | Path | None = None
     """Root where durable background stores live (``data/processes``).
 
@@ -247,6 +253,8 @@ class Shell(AbstractCapability[AgentDepsT]):
             env=self.env,
             denied_env_patterns=self.denied_env_patterns,
             executor=self.executor,
+            executor_factory=self.executor_factory,
+            background_commands=self.background_commands,
             processes_root=self.processes_root,
             agent=self.agent,
             on_complete=self.on_complete,

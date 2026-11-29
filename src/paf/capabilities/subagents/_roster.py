@@ -164,7 +164,20 @@ def load_leaf(
     name = str(block.get("name") or spec_name.removesuffix("_subagent"))
     configs = deepcopy(saved.configs)
     explicit_root = (configs["filesystem_config"] or {}).get("root_dir")
-    configs["filesystem_config"] = configs["filesystem_config"] or filesystem_config
+    leaf_filesystem = configs["filesystem_config"] or {}
+    inherited_filesystem = filesystem_config or {}
+    combined_filesystem = {**inherited_filesystem, **leaf_filesystem}
+    denied = [
+        *(inherited_filesystem.get("denied_patterns") or []),
+        *(leaf_filesystem.get("denied_patterns") or []),
+    ]
+    if denied:
+        combined_filesystem["denied_patterns"] = denied
+    # Restrictions only tighten: a leaf can't re-enable what its parent denies.
+    for flag in ("deny_secret_files", "read_only"):
+        if inherited_filesystem.get(flag) is True:
+            combined_filesystem[flag] = True
+    configs["filesystem_config"] = combined_filesystem or None
     if project_root is not None:
         from paf.project_roots import with_project_root
 

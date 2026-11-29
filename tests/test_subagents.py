@@ -470,6 +470,68 @@ def test_background_returns_immediately_then_completes(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_background_coding_child_edits_and_runs_offline(tmp_path: Path) -> None:
+    from paf.capabilities._sandbox import docker_available
+    from paf.capabilities.build import _build_shell
+
+    if not docker_available():
+        pytest.skip("Docker daemon not available")
+    project = tmp_path / "project"
+    project.mkdir()
+    commands = [
+        "printf 'import unittest\\nclass T(unittest.TestCase):\\n def test_ok(self): self.assertEqual(2+2, 4)\\n' > test_child.py",
+        "python -m unittest test_child",
+    ]
+    tool_outputs = []
+
+    def child_model(messages, info):
+        if commands:
+            return ModelResponse(
+                parts=[ToolCallPart("run_command", {"command": commands.pop(0)})]
+            )
+        tool_outputs.extend(
+            str(part.content)
+            for message in messages
+            for part in getattr(message, "parts", [])
+            if isinstance(part, ToolReturnPart) and part.tool_name == "run_command"
+        )
+        return ModelResponse(parts=[TextPart("coding complete")])
+
+    shell = _build_shell(
+        None,
+        {
+            "cwd": str(project),
+            "background_commands": False,
+            "executor": {
+                "backend": "docker",
+                "prepare_python": True,
+                "setup_command": "python -m venv /paf-coding/venv",
+            },
+        },
+    )
+    leaf = Leaf(
+        name="coding",
+        description="",
+        agent=Agent(FunctionModel(child_model), capabilities=[shell]),
+        policy=LeafPolicy(background="required"),
+    )
+
+    async def scenario() -> None:
+        sub = _sub(tmp_path, leaf)
+        result = await _parent(sub, [_bg_call(agent_name="coding")]).run(
+            "go", conversation_id=CID
+        )
+        assert "in the background" in result.output
+        await _settle()
+        record = _store(tmp_path).get(f"subagent.{CID}.1")
+        assert record is not None and record["status"] == "done", record
+        assert len(tool_outputs) == 2 and "OK" in tool_outputs[-1]
+        assert (project / "test_child.py").exists()
+        assert _store(tmp_path).read_output(f"subagent.{CID}.1") == "coding complete"
+
+    asyncio.run(scenario())
+
+
 def test_background_tasks_run_in_parallel_up_to_the_cap(tmp_path: Path) -> None:
     async def scenario() -> None:
         gate, log = asyncio.Event(), {}

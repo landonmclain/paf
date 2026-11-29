@@ -17,6 +17,9 @@ glob like ``secrets*`` is not, since that would hide ``secrets_manager.py``.
 
 from __future__ import annotations
 
+import fnmatch
+from pathlib import Path
+
 # Basename globs for files.
 SECRET_FILE_GLOBS: tuple[str, ...] = (
     ".env",
@@ -44,6 +47,16 @@ SECRET_FILE_GLOBS: tuple[str, ...] = (
 
 # Directory names whose whole contents are off limits.
 SECRET_DIRS: tuple[str, ...] = (".git", ".ssh", ".aws", ".gnupg")
+
+
+def is_secret_path(path: str | Path) -> bool:
+    """Whether a relative path names a credential file or private directory."""
+    parts = Path(path).parts
+    return any(part in (*SECRET_DIRS, ".venv", "venv") for part in parts) or any(
+        fnmatch.fnmatchcase(part, pattern)
+        for part in parts
+        for pattern in SECRET_FILE_GLOBS
+    )
 
 
 def sandbox_excludes() -> tuple[str, ...]:
