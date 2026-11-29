@@ -31,12 +31,16 @@ async def _run_vision(
     from pydantic_ai import Agent, ModelSettings
     from pydantic_ai.messages import BinaryContent, TextContent
 
+    from paf.providers import resolve_model
+
     if not images:
         return "Vision describe: no image bytes to describe."
 
     content: list[TextContent | BinaryContent] = [TextContent(prompt)]
     content.extend(BinaryContent(data=raw, media_type=media_type) for raw in images)
 
-    agent = Agent(model, model_settings=cast(ModelSettings, model_settings))
+    agent = Agent(
+        resolve_model(model), model_settings=cast(ModelSettings, model_settings)
+    )
     result = await run_guarded(agent, content)
     return str(result.output)

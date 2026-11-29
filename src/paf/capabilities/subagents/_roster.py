@@ -28,6 +28,8 @@ from typing import Any, Literal, cast
 from pydantic_ai import Agent, AgentSpec
 from pydantic_ai.usage import UsageLimits
 
+from paf.providers import resolve_model
+
 BackgroundPolicy = Literal["allowed", "required", "never"]
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
@@ -216,7 +218,7 @@ def load_leaf(
     # twice (instructions + a system-prompt part).
     agent = Agent.from_spec(
         spec,
-        model=spec.model,
+        model=resolve_model(spec.model),
         name=name,
         description=spec.description,
         instructions=TLDR_INSTRUCTION,

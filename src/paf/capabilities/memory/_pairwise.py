@@ -252,9 +252,11 @@ def _judge_spec() -> tuple[str, object, str, str]:
 def _agent(output_type, instructions: str):
     from pydantic_ai import Agent
 
+    from paf.providers import resolve_model
+
     model, settings, _pair, _sugg = _judge_spec()
     return Agent(
-        model,
+        resolve_model(model),
         name="memory-pair-reviewer",
         instructions=instructions,
         output_type=output_type,

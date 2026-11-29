@@ -261,9 +261,11 @@ def build_agent(refs: Sequence[str], *, model: Any = None):
     """
     from pydantic_ai import Agent, ModelRetry
 
+    from paf.providers import resolve_model
+
     spec_model, settings, retries = _spec_config()
     agent = Agent(
-        model if model is not None else spec_model,
+        model if model is not None else resolve_model(spec_model),
         name="keyword-curator",
         output_type=CurateBatch,
         model_settings=settings,

@@ -90,6 +90,7 @@ from paf.specs import (
     AgentSpecNotFoundError,
     InvalidSpecError,
     MissingProfileError,
+    load_agent_spec,
     spec_project_root_policy,
     spec_visual_config,
 )
@@ -880,7 +881,8 @@ class ChatApp:
             "profile": getattr(s.profile, "name", s.profile),
             "conversation": f"{self.cid}  (store: {self.scoped})",
             "project": self.meta.project_for(self.cid) or "none",
-            "model": _model_label(getattr(s.agent, "model", None)),
+            "model": _spec_model(s.agent_name)
+            or _model_label(getattr(s.agent, "model", None)),
             "resume_window": s.resume_window,
             "restored": s.restored_count,
             "history msgs": len(s.history),
@@ -993,6 +995,19 @@ def _prompt_message() -> HTML:
     """
     rule = "─" * max(10, _width() - 1)
     return HTML(f"<rule>{rule}</rule>\n<marker>{PROMPT_GLYPH}</marker> ")
+
+
+def _spec_model(agent_name: str) -> str | None:
+    """The spec's ``model:`` string, e.g. ``local-coder:inkling``.
+
+    A built model only knows its pydantic-ai provider, so a local endpoint
+    would show as ``openai:<model>``; the spec string names the endpoint.
+    """
+    try:
+        model = load_agent_spec(agent_name).model
+    except Exception:  # noqa: BLE001 - a label; fall back to the built model
+        return None
+    return model if isinstance(model, str) else None
 
 
 def _model_label(model: Any) -> str | None:

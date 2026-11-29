@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from pydantic_ai import Agent, ModelSettings
 
 from paf.degeneration_guard import run_guarded
+from paf.providers import resolve_model
 
 from ._toolset import ExtractionContext
 
@@ -179,7 +180,7 @@ def _build_owner(
         extraction=extraction,
     )
     owner = Agent(
-        model,
+        resolve_model(model),
         name="memory-owner",
         capabilities=[owner_memory],
         model_settings=model_settings,
