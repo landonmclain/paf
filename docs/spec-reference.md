@@ -57,8 +57,39 @@ live in `src/paf/capabilities/profiles.py`.
 
 ### `model`
 
-The model, as `provider:model`. `openrouter:` and `ollama:` models get paf's
-bounded-timeout clients; anything pydantic-ai accepts works.
+The model, as `provider:model`. Anything pydantic-ai accepts works. Three
+prefixes get paf's own clients, with a 120s read timeout and no SDK retries, so
+a stalled server fails instead of hanging the turn:
+
+| Prefix | Server |
+| --- | --- |
+| `openrouter:<slug>` | OpenRouter; needs `OPENROUTER_API_KEY` |
+| `ollama:<tag>` | `OLLAMA_BASE_URL` (default `http://localhost:11434/v1`) |
+| `local:<model>` / `local-<name>:<model>` | Any OpenAI-compatible server (llama.cpp `llama-server`, NInfer, vLLM, ...) |
+
+`local:` uses the default endpoint and `local-<name>:` a named one, so specs
+can target several local servers. `<name>` is lowercase letters and digits,
+starting with a letter. `<model>` goes to the server as-is and may contain
+colons. Each endpoint reads its settings from the environment, with the prefix
+`LOCAL_` for the default endpoint and `LOCAL_<NAME>_` for a named one:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `…BASE_URL` | `http://127.0.0.1:8080/v1` for `local:`; required for a named endpoint | The server's `/v1` URL |
+| `…API_KEY` | `local` | Sent as the API key; most local servers ignore it |
+| `…TIMEOUT` | `120` | Read timeout in seconds |
+| `…MAX_CONCURRENCY` | no limit | At most this many requests in flight to the endpoint at once, across every agent in the process |
+
+Set `MAX_CONCURRENCY` when the server runs fewer requests at a time than paf
+might send, for example a one-slot server shared by the main agent and
+subagents. Requests then wait in paf instead of in the server's queue, where
+the read timeout would count the wait. A missing or invalid setting, or a
+malformed `local…` string, is an error when the agent is built, so a bad
+subagent spec fails when the roster loads.
+
+Subagent leaves, the background agents (memory, thread summarizer, keyword
+curator) and the `visual.model` call build their models the same way, so a
+leaf can run on a named local endpoint with `model: local-coder:<model>`.
 
 ### `instructions`
 

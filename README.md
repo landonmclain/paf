@@ -70,7 +70,10 @@ uv run paf chat --new              # the same agent, in a fresh conversation
 The default model is `openai:gpt-6-luna`, so an `OPENAI_API_KEY` is the only
 required setting. Any [pydantic-ai model string](https://ai.pydantic.dev/models/)
 works in a spec's `model:` key, for example `openrouter:...` (set
-`OPENROUTER_API_KEY`) or a local `ollama:...` model. Web search works without
+`OPENROUTER_API_KEY`). `local:` and `local-<name>:` models reach any
+OpenAI-compatible server, such as llama.cpp's `llama-server`, NInfer or vLLM,
+and subagents can use them too; see
+[`docs/spec-reference.md`](docs/spec-reference.md#model). Web search works without
 a key; set `TAVILY_API_KEY` to use Tavily instead. To use the browser capability,
 install Chromium once with `uv run playwright install chromium`.
 

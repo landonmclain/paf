@@ -113,3 +113,22 @@ def test_projects_root_command(tmp_path, monkeypatch):
     assert "root" not in app.projects.get("example")
     app._projects_command("root unknown -")
     assert "unknown project" in output[-1]
+
+
+def test_debug_label_names_the_spec_model(monkeypatch):
+    from types import SimpleNamespace
+
+    from paf.cli import chat
+    from paf.specs import AgentSpecNotFoundError
+
+    # A built local model calls itself openai:<model>; the spec names the endpoint.
+    monkeypatch.setattr(
+        chat, "load_agent_spec", lambda name: SimpleNamespace(model="local-coder:x")
+    )
+    assert chat._spec_model("any") == "local-coder:x"
+
+    def missing(name):
+        raise AgentSpecNotFoundError(name)
+
+    monkeypatch.setattr(chat, "load_agent_spec", missing)
+    assert chat._spec_model("any") is None
