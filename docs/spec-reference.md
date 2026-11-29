@@ -276,6 +276,34 @@ back to running on the host.
 | `setup_command` | uv setup | Trusted setup command for `prepare_python`. The default creates a venv, installs uv, and runs `uv sync --locked` against the project. |
 | `setup_timeout` | `300` | Maximum seconds for Python environment preparation. |
 
+`prepare_python` also handles JS projects when setup installs them the way the
+sandbox expects: everything setup installs goes under `/paf-coding`, and each
+`/paf-coding/js/<dir>/node_modules` is mounted over the project's
+`<dir>/node_modules` for the offline commands. The image in
+[`docker/coding-sandbox`](../docker/coding-sandbox/Dockerfile) (Python 3.12 + uv,
+Node 22 with npm, pnpm and yarn 1, git) ships a setup script that does this:
+
+```yaml
+shell:
+  background_commands: false
+  executor:
+    backend: docker
+    prepare_python: true
+    image: paf-coding:py312-node22   # docker build -t paf-coding:py312-node22 docker/coding-sandbox
+    setup_command: paf-prepare
+    setup_timeout: 600
+    memory: 4g          # JS builds need more than the 1g default
+    cpus: "4"
+    pids_limit: 1024    # Node worker threads count against this
+```
+
+`paf-prepare` runs `uv sync --locked` for the first `uv.lock` in the root,
+`backend/`, `server/` or `api/`, and installs JS packages (`npm ci`,
+`pnpm install --frozen-lockfile` or `yarn install --frozen-lockfile`) for each of
+the root, `frontend/`, `web/`, `client/`, `ui/` and `app/` that has a lockfile.
+A project without lockfiles still gets a sandbox, just without dependencies.
+Builds that fetch from the network (such as `next/font/google`) fail offline.
+
 See [Sandbox](security/sandbox.md).
 
 ---

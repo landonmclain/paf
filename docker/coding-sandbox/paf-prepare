@@ -1,0 +1,65 @@
+#!/bin/sh
+# Coding-sandbox setup. paf's coding sandbox runs this once per child run, online,
+# with the project mounted read-only as the working directory; later commands
+# run offline. Everything installed goes under /paf-coding:
+#
+# - Python: the first of . backend server api with a uv.lock gets
+#   `uv sync --locked` into /paf-coding/venv (UV_PROJECT_ENVIRONMENT).
+# - JS: each of . frontend web client ui app with a lockfile has its manifests
+#   (package.json files, lockfile, workspace and npm config) copied to
+#   /paf-coding/js/<dir> and installed there with npm ci, pnpm install
+#   --frozen-lockfile or yarn install --frozen-lockfile. paf mounts each
+#   node_modules it finds under /paf-coding/js over the project's own.
+#
+# An install that fails fails the setup. A project with nothing to install
+# still gets a sandbox, just without dependencies.
+set -eu
+
+env_root=/paf-coding
+export UV_PYTHON_INSTALL_DIR="$env_root/python"
+export npm_config_cache="$env_root/npm-cache"
+export npm_config_store_dir="$env_root/pnpm-store"
+export YARN_CACHE_FOLDER="$env_root/yarn-cache"
+export COREPACK_ENABLE_STRICT=0
+export CI=1
+
+prepared=0
+
+for dir in . backend server api; do
+  if [ -f "$dir/uv.lock" ]; then
+    echo "paf-prepare: Python packages for $dir from uv.lock"
+    (cd "$dir" && uv sync --locked)
+    prepared=1
+    break
+  fi
+done
+
+for dir in . frontend web client ui app; do
+  [ -f "$dir/package.json" ] || continue
+  if [ -f "$dir/pnpm-lock.yaml" ]; then
+    install="pnpm install --frozen-lockfile"
+  elif [ -f "$dir/package-lock.json" ]; then
+    install="npm ci"
+  elif [ -f "$dir/yarn.lock" ]; then
+    install="yarn install --frozen-lockfile"
+  else
+    echo "paf-prepare: $dir/package.json has no lockfile; not installing its packages"
+    continue
+  fi
+  dest="$env_root/js/$dir"
+  mkdir -p "$dest"
+  (
+    cd "$dir"
+    find . \( -name node_modules -o -name .next -o -name .git \) -prune -o \
+      \( -name package.json -o -name pnpm-lock.yaml -o -name package-lock.json \
+        -o -name yarn.lock -o -name pnpm-workspace.yaml -o -name .npmrc \
+        -o -name .yarnrc \) -type f -print | tar -cf - -T -
+  ) | (cd "$dest" && tar -xf -)
+  echo "paf-prepare: JS packages for $dir via $install"
+  (cd "$dest" && $install)
+  prepared=1
+done
+
+if [ "$prepared" = 0 ]; then
+  echo "paf-prepare: no uv.lock or JS lockfile found; the sandbox has no project dependencies"
+fi

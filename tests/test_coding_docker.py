@@ -11,6 +11,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from paf.capabilities._sandbox._coding import (
     CodingDockerExecutor,
+    _node_modules_mounts,
     _reap_stale_environments,
 )
 from paf.capabilities._sandbox._protocol import ExecResult
@@ -71,6 +72,78 @@ def test_coding_executor_prepares_once_and_uses_offline_containers(
         assert not env_root.exists()
 
     asyncio.run(scenario())
+
+
+def test_setup_built_node_modules_are_mounted_for_offline_commands(
+    tmp_path, monkeypatch
+):
+    project = tmp_path / "project"
+    (project / "frontend").mkdir(parents=True)
+    calls = []
+
+    class FakeDocker:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+
+        async def run(self, command, *, cwd, env, timeout):
+            calls.append(self.options)
+            if self.options["network"] == "bridge":  # setup installs into the env
+                env_dir = self.options["extra_mounts"][0][0]
+                (env_dir / "js" / "frontend" / "node_modules" / "next").mkdir(
+                    parents=True
+                )
+            return ExecResult(stdout="ok", stderr="", exit_code=0)
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("paf.capabilities._sandbox._coding.DockerExecutor", FakeDocker)
+    monkeypatch.setattr(
+        "paf.capabilities._sandbox._coding.docker_available", lambda: True
+    )
+
+    async def scenario():
+        ex = CodingDockerExecutor(setup_command="paf-prepare")
+        await ex.run("pnpm test", cwd=project, env=None, timeout=10)
+        env_dir = ex._directory
+        assert env_dir is not None
+        assert calls[0]["extra_mounts"] == ((env_dir, "/paf-coding"),)
+        assert calls[1]["extra_mounts"] == (
+            (env_dir, "/paf-coding"),
+            (
+                env_dir / "js" / "frontend" / "node_modules",
+                "/workspace/frontend/node_modules",
+            ),
+        )
+        await ex.close()
+
+    asyncio.run(scenario())
+    # The mount point exists on the host, made by this user rather than by Docker.
+    assert (project / "frontend" / "node_modules").is_dir()
+
+
+def test_node_modules_mounts_skip_unsafe_or_missing_targets(tmp_path):
+    env_dir, project = tmp_path / "env", tmp_path / "project"
+    for rel in ("", "web", "packages/ui", "gone", "linked"):
+        (env_dir / "js" / rel / "node_modules" / "pkg" / "node_modules").mkdir(
+            parents=True
+        )
+    for rel in ("web", "packages/ui"):
+        (project / rel).mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (project / "linked").symlink_to(tmp_path / "outside")
+    (project / "web" / "node_modules").write_text("not a directory")
+
+    mounts = _node_modules_mounts(env_dir, project.resolve())
+
+    # Root and a workspace member; never a nested node_modules, a project path
+    # that is missing or a symlink, or a target that is a file.
+    assert sorted(target for _host, target in mounts) == [
+        "/workspace/node_modules",
+        "/workspace/packages/ui/node_modules",
+    ]
+    assert not (project / "gone").exists()
+    assert not (tmp_path / "outside" / "node_modules").exists()
 
 
 def test_coding_setup_failure_does_not_run_child_command(tmp_path, monkeypatch):

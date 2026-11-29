@@ -2,11 +2,18 @@
 
 Dependencies are prepared once in an online container; commands then run in a
 child-owned offline container with the same private environment and project mount.
+
+Setup sees the project read-only, so everything it installs lives in the private
+environment (``/paf-coding``). A Python venv goes at ``/paf-coding/venv``. A JS
+project's packages go at ``/paf-coding/js/<rel>/node_modules``, installed from
+copies of its manifests; each such tree is mounted over the project's own
+``<rel>/node_modules`` for the offline commands.
 """
 
 from __future__ import annotations
 
 import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -21,6 +28,7 @@ from ._docker import DockerExecutor, _reap_once, docker_available
 from ._protocol import BackgroundHandle, BackgroundStatus, ExecResult
 
 _ENV = "/paf-coding"
+_WORKSPACE = "/workspace"  # DockerExecutor's default mount point
 _OWNER_MARKER = ".paf-coding-owner"
 _DEFAULT_SETUP = (
     "python -m venv /paf-coding/venv && "
@@ -36,14 +44,51 @@ class _SetupFailed(OSError):
 
 def _setup_failure_message(command: str, detail: str) -> str:
     return (
-        "[sandbox] Your command did not run. Preparing the sandbox's Python "
+        "[sandbox] Your command did not run. Preparing the sandbox's "
         "environment failed, so no command can run in this task.\n"
         f"Setup command: {command}\n"
         f"{detail.strip()}\n"
         "If the project's dependencies changed (pyproject.toml no longer matches "
-        "uv.lock), the lockfile has to be updated outside the sandbox with "
-        "`uv lock`. Report this to the parent rather than retrying."
+        "uv.lock, or package.json no longer matches its lockfile), the lockfile "
+        "has to be updated outside the sandbox (`uv lock`, `npm install`, "
+        "`pnpm install`). Report this to the parent rather than retrying."
     )
+
+
+def _node_modules_mounts(directory: Path, cwd: Path) -> tuple[tuple[Path, str], ...]:
+    """Mounts for the ``node_modules`` trees setup built under ``<env>/js``.
+
+    ``js/<rel>/node_modules`` is mounted over ``<rel>/node_modules`` in the
+    workspace, shadowing any host copy without touching it. ``<rel>`` must be an
+    existing, non-symlinked directory of the project; the mount point is created
+    on the host first, as this user, so Docker does not create it as root.
+    """
+    root = directory / "js"
+    if root.is_symlink() or not root.is_dir():
+        return ()
+    mounts: list[tuple[Path, str]] = []
+    for parent, dirs, _files in os.walk(root):
+        if "node_modules" in dirs:
+            built = Path(parent) / "node_modules"
+            rel = built.parent.relative_to(root)
+            project = cwd / rel
+            target = project / "node_modules"
+            if (
+                not built.is_symlink()
+                and ":" not in str(rel)
+                and project.is_dir()
+                and project.resolve()
+                == project  # no symlink on the way (cwd is resolved)
+                and not target.is_symlink()
+                and (target.is_dir() or not target.exists())
+            ):
+                target.mkdir(exist_ok=True)
+                container = posixpath.normpath(
+                    posixpath.join(_WORKSPACE, rel.as_posix(), "node_modules")
+                )
+                mounts.append((built, container))
+        dirs[:] = [name for name in dirs if name != "node_modules"]
+    return tuple(mounts)
 
 
 def _reap_stale_environments() -> None:
@@ -123,7 +168,13 @@ class CodingDockerExecutor:
         self._setup_failure: str | None = None
         self._closed = False
 
-    def _executor(self, *, online: bool, directory: Path) -> DockerExecutor:
+    def _executor(
+        self,
+        *,
+        online: bool,
+        directory: Path,
+        mounts: Sequence[tuple[Path, str]] = (),
+    ) -> DockerExecutor:
         return DockerExecutor(
             image=self._image,
             mode="run" if online else "exec",
@@ -134,7 +185,7 @@ class CodingDockerExecutor:
             pids_limit=self._pids_limit,
             workspace_readonly=online,
             tmpfs=("/tmp:rw,size=256m,nosuid",),
-            extra_mounts=((directory, _ENV),),
+            extra_mounts=((directory, _ENV), *mounts),
         )
 
     async def _prepare(self, cwd: Path) -> None:
@@ -186,7 +237,11 @@ class CodingDockerExecutor:
                 raise
             self._directory = directory
             self._root = cwd
-            self._offline = self._executor(online=False, directory=directory)
+            self._offline = self._executor(
+                online=False,
+                directory=directory,
+                mounts=await run_sync(_node_modules_mounts, directory, cwd),
+            )
 
     async def run(
         self, command: str, *, cwd: Path, env: dict[str, str] | None, timeout: float

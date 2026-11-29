@@ -35,7 +35,11 @@ container for commands. Setup mounts the project read-only and may execute
 project/dependency build hooks. **Setup uses Docker's bridge network**, which
 can reach the local network as well as the internet; it is not a registry-only
 allowlist. The host `.venv` and `venv` directories are masked. The default setup
-requires a uv lockfile, and a trusted spec can choose another setup command.
+requires a uv lockfile, and a trusted spec can choose another setup command
+(the [coding-sandbox image](../spec-reference.md#executor) adds JS lockfiles).
+JS packages are installed into the private environment and mounted over the
+project's `node_modules` inside the container; the host's own `node_modules` is
+never written, though an empty mount-point directory is left in its place.
 The environment is removed after the agent run. After an abrupt server crash,
 abandoned containers and marked temporary environments are reaped when a later
 coding sandbox starts. Host filesystem and codebase-map tools have their own
