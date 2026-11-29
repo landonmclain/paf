@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pydantic_ai.models import Model
 
+from paf.providers import local
 from paf.providers.ollama import model_with_client as ollama_model_with_client
 from paf.providers.openrouter import model_with_client as openrouter_model_with_client
 
@@ -22,11 +23,17 @@ def resolve_model(model: str | Model | None) -> str | Model | None:
       string when ``OPENROUTER_API_KEY`` is unset (its own missing-key error
       then applies).
     - ``ollama:<tag>`` becomes an ``OllamaModel`` on ``OLLAMA_BASE_URL``.
+    - ``local:<model>`` / ``local-<name>:<model>`` becomes an ``OpenAIChatModel``
+      on that local endpoint (see ``providers/local.py``); a malformed ``local…``
+      string or endpoint setting raises ``LocalEndpointError``.
     - Anything else (``None``, a ``Model`` instance, ``openai:...``, ``test``)
       comes back unchanged.
     """
     if not isinstance(model, str):
         return model
+    if local.is_local_model(model):
+        endpoint_name, model_name = local.parse_local_model(model)
+        return local.model_with_client(model_name, local.endpoint_config(endpoint_name))
     provider, _, name = model.partition(":")
     if not name:
         return model

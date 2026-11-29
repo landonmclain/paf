@@ -1274,7 +1274,7 @@ def build_agent(
     runtime_configs = deepcopy(snapshot.runtime_configs)
     if project_root is not None:
         runtime_configs = with_project_root(runtime_configs, project_root)
-    # Bounded-timeout clients for `openrouter:` / `ollama:` models (see
+    # Bounded-timeout clients for `openrouter:` / `ollama:` / `local…:` models (see
     # providers/resolve.py); other models keep the spec's plain string.
     if "model" not in overrides:
         resolved = resolve_model(spec.model)
