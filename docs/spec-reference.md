@@ -112,6 +112,10 @@ resolve.
 
 `description`, `retries`, `end_strategy`, `tool_timeout`, `metadata`,
 `output_schema`, `deps_schema` are pydantic-ai's own; see its `AgentSpec`.
+PAF defaults agent output and tool retries to 3 when omitted. A spec may set
+`retries` to an integer or separately configure `tools` and `output`; explicit
+per-tool retry limits still apply. These are model-correctable retries, not
+automatic network retries.
 
 ---
 

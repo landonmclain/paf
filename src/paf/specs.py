@@ -19,6 +19,7 @@ from paf.capabilities.web._toolset import SEARCH_BACKENDS
 from paf.config import SPECS_DIR
 from paf.project_roots import ProjectRootError, ProjectRootPolicy, with_project_root
 from paf.providers import resolve_model
+from paf.retries import spec_retry_defaults
 
 DEFAULT_SPEC_DIRECTORY = SPECS_DIR
 
@@ -1302,6 +1303,11 @@ def build_agent(
         )
     spec, profile = snapshot.spec, snapshot.profile
     assert profile is not None
+    retry_override = overrides.get("retries")
+    if retry_override is None:
+        overrides["retries"] = spec_retry_defaults(spec)
+    elif isinstance(retry_override, dict):
+        overrides["retries"] = {**spec_retry_defaults(spec), **retry_override}
     runtime_configs = deepcopy(snapshot.runtime_configs)
     if project_root is not None:
         runtime_configs = with_project_root(runtime_configs, project_root)

@@ -464,7 +464,9 @@ class ChatApp:
             self._turn = None
             printer.finish()
         if handle.error is not None:
-            _out(f"{RED}error: {handle.error}{RESET}\n")
+            from paf.errors import model_error_detail
+
+            _out(f"{RED}error: {model_error_detail(handle.error)}{RESET}\n")
         elif self._sigints:
             _out(f"{DIM}(cancelled){RESET}\n")
         _out("\n")

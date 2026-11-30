@@ -27,6 +27,7 @@ from paf.background_processes._events import (
     ProcessEventType,
     get_agent_emitter,
 )
+from paf.errors import model_error_detail
 from paf.observability.instrumentation import root_span
 
 from ._notify import excerpt
@@ -123,9 +124,8 @@ async def run_subagent(
             return final, None
         except Exception as exc:  # usage limit, model failure, tool crash, ...
             log.warning("subagent %s failed", task_id, exc_info=exc)
-            final = store.update(
-                task_id, status="error", detail=f"{type(exc).__name__}: {exc}"
-            )
+            detail = f"{type(exc).__name__}: {model_error_detail(exc)}"
+            final = store.update(task_id, status="error", detail=detail)
             await emit(store, final)
             return final, None
         output = str(result.output)

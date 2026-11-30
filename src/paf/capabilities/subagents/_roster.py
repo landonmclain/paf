@@ -29,6 +29,7 @@ from pydantic_ai import Agent, AgentSpec
 from pydantic_ai.usage import UsageLimits
 
 from paf.providers import resolve_model
+from paf.retries import spec_retry_defaults
 
 BackgroundPolicy = Literal["allowed", "required", "never"]
 
@@ -219,6 +220,7 @@ def load_leaf(
     agent = Agent.from_spec(
         spec,
         model=resolve_model(spec.model),
+        retries=spec_retry_defaults(spec),
         name=name,
         description=spec.description,
         instructions=TLDR_INSTRUCTION,

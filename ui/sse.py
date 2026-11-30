@@ -1408,7 +1408,9 @@ def _turn_frames(
             async for ev in handle.subscribe():
                 await out_q.put(_serialize_turn(ev))
             if handle.error is not None:
-                await out_q.put(("error", {"detail": str(handle.error)}))
+                from paf.errors import model_error_detail
+
+                await out_q.put(("error", {"detail": model_error_detail(handle.error)}))
             await out_q.put(None)  # sentinel: turn stream finished
 
         # Watch for the client disconnecting: end THIS SSE stream (detach the

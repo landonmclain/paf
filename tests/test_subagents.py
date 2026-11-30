@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import yaml
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -216,6 +216,76 @@ def test_leaf_exception_is_soft_failure_error_record_no_file(tmp_path: Path) -> 
     assert rec["status"] == "error"
     assert rec["output_path"] is None
     assert list(tmp_path.rglob("*.md")) == []
+
+
+def test_leaf_retry_failure_preserves_underlying_cause(tmp_path: Path) -> None:
+    def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        try:
+            raise ValueError("invalid tool argument: path is required")
+        except ValueError as cause:
+            raise UnexpectedModelBehavior(
+                "Exceeded maximum output retries (3)"
+            ) from cause
+
+    sub = _sub(tmp_path, _leaf_from(boom))
+    out = _run(_parent(sub, [("delegate_task", {"agent_name": "writer", "task": "t"})]))
+    assert "Exceeded maximum output retries (3)" in out
+    assert "cause: invalid tool argument: path is required" in out
+    rec = _store(tmp_path).get(f"subagent.{CID}.1")
+    assert rec is not None
+    assert "cause: invalid tool argument" in rec["detail"]
+
+
+@pytest.mark.parametrize(
+    ("retry_yaml", "tool_retries", "output_retries"),
+    [
+        ("", 3, 3),
+        ("retries: 5\n", 5, 5),
+        ("retries: {tools: 4}\n", 4, 3),
+        ("retries: 0\n", 0, 0),
+    ],
+)
+def test_leaf_retry_defaults_and_spec_overrides(
+    tmp_path: Path, retry_yaml: str, tool_retries: int, output_retries: int
+) -> None:
+    from paf.capabilities.persistence import _build_store
+    from paf.capabilities.subagents import load_leaf
+
+    (tmp_path / "retry_subagent.yaml").write_text(
+        "name: retry_subagent\nmodel: test\n" + retry_yaml
+    )
+    leaf = load_leaf(
+        "retry_subagent",
+        store=_build_store(),
+        filesystem_config=None,
+        spec_directory=tmp_path,
+    )
+    assert leaf.agent._max_tool_retries == tool_retries
+    assert leaf.agent._max_output_retries == output_retries
+
+
+def test_leaf_recovers_after_two_invalid_tool_calls(tmp_path: Path) -> None:
+    from paf.capabilities.subagents import load_leaf
+
+    (tmp_path / "retry_subagent.yaml").write_text("name: retry_subagent\nmodel: test\n")
+    leaf = load_leaf(
+        "retry_subagent",
+        store=None,
+        filesystem_config={"root_dir": str(tmp_path)},
+        spec_directory=tmp_path,
+    )
+    calls = 0
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            return ModelResponse(parts=[ToolCallPart("nonexistent", {})])
+        return ModelResponse(parts=[TextPart("recovered")])
+
+    with leaf.agent.override(model=FunctionModel(model)):
+        assert leaf.agent.run_sync("go").output == "recovered"
+    assert calls == 3
 
 
 def test_timeout_and_usage_limit_are_errors(tmp_path: Path) -> None:
