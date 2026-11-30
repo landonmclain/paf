@@ -21,7 +21,7 @@ from ._graph import apply_references, reference_counts
 from ._overview import build_overview, load_overview
 from ._rank import rank, rank_fused
 from ._retrieval import LexicalRetrieval
-from ._scan import scan_and_write, walk_all_files
+from ._scan import ScanInProgressError, scan_and_write, scan_lock, walk_all_files
 from ._schema import DistilledEntry, FileInfo, SearchHit, SymbolInfo
 from ._store import (
     ArtifactKind,
@@ -44,10 +44,14 @@ def run_codebase_map(
     ``scan_root=None`` (default) resolves to the **current working directory root**;
     pass an explicit path to index a different repo. Returns the small summary dict
     (files_found / extracted / unparsed / skipped / total_symbols / index_dir).
+    Holds the scan lock, so it waits for (or raises ``ScanInProgressError``
+    after waiting on) another process's scan of the same repo.
     """
     if scan_root is None:
         scan_root = Path.cwd()
-    return scan_and_write(Path(scan_root), storage)
+    storage = storage or FlatFileStorage()
+    with scan_lock(storage, scan_root):
+        return scan_and_write(Path(scan_root), storage)
 
 
 __all__ = [
@@ -69,6 +73,8 @@ __all__ = [
     # scan driver
     "walk_all_files",
     "scan_and_write",
+    "scan_lock",
+    "ScanInProgressError",
     # convenience re-index entry point (scan_root=None → cwd root)
     "run_codebase_map",
     # overview (navigation start)

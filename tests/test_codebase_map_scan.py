@@ -12,16 +12,22 @@ Covers the scan-scope design:
 from __future__ import annotations
 
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
+from pydantic_ai import ModelRetry
 
 from paf.capabilities.codebase_map import (
     ArtifactKind,
     CodebaseMapToolset,
     FlatFileStorage,
+    ScanInProgressError,
     ScanScope,
+    _scan,
     run_codebase_map,
+    scan_lock,
     walk_all_files,
 )
 from paf.capabilities.codebase_map._scan import index_is_consistent, scan_and_write
@@ -250,6 +256,142 @@ def test_index_without_scan_id_is_rebuilt_once(tmp_path: Path) -> None:
     CodebaseMapToolset(scan_root=root, storage=store).get_overview()
 
     assert index_is_consistent(store, root)
+
+
+# ------------------------------------------------------------------ scan lock
+
+_HOLD_LOCK = """
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("locked", flush=True)
+sys.stdin.read()  # hold until the parent closes stdin
+"""
+
+
+def _scanned(tmp_path: Path) -> tuple[Path, FlatFileStorage]:
+    root = tmp_path / "project"
+    root.mkdir()
+    _seed(root, "mod.py", "def f():\n    return 1\n")
+    store = FlatFileStorage()
+    scan_and_write(root, store)
+    return root, store
+
+
+def test_scan_lock_excludes_another_process(tmp_path: Path) -> None:
+    root, store = _scanned(tmp_path)
+    lock_path = store.index_dir(root.resolve()) / "scan.lock"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, str(lock_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline() == "locked\n"
+        with pytest.raises(ScanInProgressError):
+            with scan_lock(store, root, wait_s=0.2):
+                pass
+    finally:
+        assert holder.stdin is not None
+        holder.stdin.close()
+        holder.wait(timeout=10)
+
+    with scan_lock(store, root, wait_s=1):
+        pass  # free again once the holder exits
+
+
+def test_ensure_fresh_reports_scan_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, store = _scanned(tmp_path)
+    _seed(root, "mod.py", "def f():\n    return 22222\n")  # stale now
+    monkeypatch.setattr(_scan, "SCAN_LOCK_WAIT_S", 0.2)
+    toolset = CodebaseMapToolset(scan_root=root, storage=store)
+
+    with scan_lock(store, root):
+        failed: list[BaseException] = []
+        # Another thread opens its own descriptor, so flock excludes it too.
+        t = threading.Thread(
+            target=lambda: _capture(toolset.get_overview, failed), daemon=True
+        )
+        t.start()
+        t.join(timeout=5)
+
+    assert len(failed) == 1 and isinstance(failed[0], ModelRetry)
+
+
+def test_waiting_scan_skips_when_the_holder_already_refreshed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that waited behind another scan re-checks and doesn't scan again."""
+    root, store = _scanned(tmp_path)
+    _seed(root, "mod.py", "def f():\n    return 22222\n")  # stale now
+    real_scan = _scan.scan_and_write
+    waiter_scans: list[Path] = []
+    monkeypatch.setattr(
+        _scan, "scan_and_write", lambda r, s=None: waiter_scans.append(Path(r))
+    )
+    toolset = CodebaseMapToolset(scan_root=root, storage=store)
+
+    with scan_lock(store, root):
+        t = threading.Thread(target=toolset.get_overview, daemon=True)
+        t.start()
+        t.join(timeout=0.3)
+        assert t.is_alive()  # blocked on the lock
+        real_scan(root, store)  # the holder refreshes the index
+    t.join(timeout=10)
+
+    assert not t.is_alive()
+    assert waiter_scans == []
+    assert index_is_consistent(store, root)
+
+
+def test_concurrent_scans_do_not_interleave(tmp_path: Path) -> None:
+    """Scan A pauses after its index write; scan B must wait, then find the
+    set fresh, so the final set comes from one scan only."""
+    root, _ = _scanned(tmp_path)
+    _seed(root, "mod.py", "def f():\n    return 22222\n")  # stale now
+    paused, resume = threading.Event(), threading.Event()
+
+    class _PausingStorage(FlatFileStorage):
+        def write(self, kind, scan_root, payload) -> None:
+            super().write(kind, scan_root, payload)
+            if kind == ArtifactKind.INDEX:
+                paused.set()
+                resume.wait(timeout=10)
+
+    a = threading.Thread(
+        target=CodebaseMapToolset(
+            scan_root=root, storage=_PausingStorage()
+        ).get_overview,
+        daemon=True,
+    )
+    a.start()
+    assert paused.wait(timeout=10)
+
+    b_store = _RecordingStorage()
+    b = threading.Thread(
+        target=CodebaseMapToolset(scan_root=root, storage=b_store).get_overview,
+        daemon=True,
+    )
+    b.start()
+    b.join(timeout=0.3)
+    assert b.is_alive()  # waiting for A's lock
+
+    resume.set()
+    a.join(timeout=10)
+    b.join(timeout=10)
+
+    assert b_store.writes == []  # B re-checked and found A's set fresh
+    assert index_is_consistent(FlatFileStorage(), root)
+
+
+def _capture(fn, errors: list[BaseException]) -> None:
+    try:
+        fn()
+    except BaseException as exc:  # noqa: BLE001 - the test inspects it
+        errors.append(exc)
 
 
 # ----------------------------------------------------------- run_codebase_map (entry point)
