@@ -182,7 +182,8 @@ these.
 **Orchestration**
 
 - **Subagents** delegates tasks to named child agents in isolated runs, in the
-  foreground or background (`delegate_task`, `check_task`, `cancel_task`).
+  foreground or background (`delegate_task`, `check_task`, `cancel_task`,
+  `list_background_processes`).
 - **Planning** gives the model a task plan it maintains as it works
   (`write_plan`, `add_task`, `update_task_status`, and so on), shown live in the
   CLI toolbar.

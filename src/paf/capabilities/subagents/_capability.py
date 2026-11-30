@@ -72,7 +72,9 @@ class Subagents(AbstractCapability[Any]):
             "to now; set `background=true` for long or independent work — you will "
             "get a `[system]` message with the result (or its opening, if long) when "
             "it finishes, so do not poll `check_task` in a loop; call it only when "
-            "you need the full result. `cancel_task` stops a background task."
+            "you need the full result. `cancel_task` stops a background task. "
+            "`list_background_processes` lists this conversation's background "
+            "subagents and shell commands, including recent completions."
             f"\n\nAvailable subagents:\n{listing}"
         )
 

@@ -1365,8 +1365,9 @@ class Session:
             except UserError:
                 pass  # the run has ended; the turn is settling
             else:
-                if self._turn is not None:
-                    self._turn._publish(BackgroundMessage(id=enqueued, text=content))
+                turn = getattr(self, "_turn", None)
+                if turn is not None:
+                    turn._publish(BackgroundMessage(id=enqueued, text=content))
                 return enqueued
         if self._turn is not None:
             self._deferred_notifies.append((content, on_started))

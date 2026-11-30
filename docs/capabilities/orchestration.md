@@ -6,7 +6,7 @@ outside tools.
 
 | Capability | Tools | Spec block |
 | --- | --- | --- |
-| [Subagents](#subagents) | `delegate_task`, `check_task`, `cancel_task` | `subagents` |
+| [Subagents](#subagents) | `delegate_task`, `check_task`, `cancel_task`, `list_background_processes` | `subagents` |
 | [Planning](#planning) | `write_plan`, `read_plan`, `add_task`, `update_task_status`, … | none |
 | [Skills](#skills) | `list_skills`, `load_skill`, `list_skill_files`, `read_skill_file`, `create_skill`, `edit_skill` | `skills` |
 | [KeywordCurator](#keywordcurator) | none: injects `<relevance-hints>` | `keywords` |
@@ -25,6 +25,9 @@ agent with its own model, instructions and tools, run in a fresh context.
   needn't poll.
 - **`check_task(task_id, offset?)`** returns status and a page of output.
 - **`cancel_task(task_id)`** stops a running background task.
+- **`list_background_processes()`** lists this conversation's background
+  subagents and shell commands: all recorded active work and up to 20 recent
+  terminal records. A recorded running status is not a liveness check.
 
 A subagent **does not see the conversation**. The task must carry everything
 it needs, and it is told to prefer file paths over pasted content. Each gets

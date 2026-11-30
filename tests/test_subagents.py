@@ -106,6 +106,93 @@ def _run(agent: Agent[Any, str], cid: str | None = CID) -> str:
     return agent.run_sync("go", conversation_id=cid).output
 
 
+def test_list_background_processes_is_conversation_scoped_and_read_only(
+    tmp_path: Path,
+) -> None:
+    from paf.capabilities.shell._store import ShellCommandStore
+
+    store = SubagentTaskStore(tmp_path, AGENT, conversation_id=CID, reconcile=False)
+    active = store.create(
+        agent_name="writer", task="work", mode="background", parent_run_id=None
+    )
+    failed = store.create(
+        agent_name="reviewer", task="review", mode="background", parent_run_id=None
+    )
+    store.update(failed["task_id"], status="error", detail="review failed")
+    store.create(agent_name="sync-only", task="inline", mode="sync", parent_run_id=None)
+    other = SubagentTaskStore(tmp_path, AGENT, conversation_id="other", reconcile=False)
+    other.create(
+        agent_name="other-conversation",
+        task="private",
+        mode="background",
+        parent_run_id=None,
+    )
+    shell = ShellCommandStore.open(str(tmp_path), AGENT, conversation_id=CID)
+    shell.append(
+        {"run_id": "shell.test.1", "command": "run checks", "status": "running"}
+    )
+    shell.append(
+        {
+            "run_id": "shell.test.2",
+            "command": "old check",
+            "status": "error",
+            "exit_code": 1,
+        }
+    )
+    other_shell = ShellCommandStore.open(str(tmp_path), AGENT, conversation_id="other")
+    other_shell.append(
+        {"run_id": "shell.other.1", "command": "private shell", "status": "running"}
+    )
+    before = store._lines()
+
+    sub = _sub(tmp_path, _text_leaf("ok"))
+    out = _run(_parent(sub, [("list_background_processes", {})]))
+    assert active["task_id"] in out and "queued" in out
+    assert failed["task_id"] in out and "review failed" in out
+    assert "shell.test.1" in out and "check_command" in out and "stop_command" in out
+    assert "shell.test.2" in out and "exit 1" in out
+    assert "other-conversation" not in out and "sync-only" not in out
+    assert "private shell" not in out
+    assert store._lines() == before
+
+
+def test_list_background_processes_empty_and_missing_conversation(
+    tmp_path: Path,
+) -> None:
+    sub = _sub(tmp_path, _text_leaf("ok"))
+    assert "No background processes recorded" in _run(
+        _parent(sub, [("list_background_processes", {})])
+    )
+    from types import SimpleNamespace
+
+    toolset = sub.get_toolset()
+    assert toolset is not None
+    assert "without a conversation ID" in asyncio.run(
+        toolset.list_background_processes(SimpleNamespace(conversation_id=None))  # type: ignore[arg-type]
+    )
+
+
+def test_list_background_processes_bounds_finished_results(tmp_path: Path) -> None:
+    from paf.capabilities.shell._store import ShellCommandStore
+
+    shell = ShellCommandStore.open(str(tmp_path), AGENT, conversation_id=CID)
+    for number in range(25):
+        shell.append(
+            {
+                "run_id": f"shell.test.{number}",
+                "command": "job",
+                "status": "done",
+                "timestamp": f"2026-01-{number + 1:02}T00:00:00+00:00",
+            }
+        )
+    result = _run(
+        _parent(_sub(tmp_path, _text_leaf("ok")), [("list_background_processes", {})])
+    )
+    assert result.count("- shell ") == 20
+    assert "shell.test.24" in result
+    assert "shell.test.0:" not in result
+
+
 @pytest.fixture(autouse=True)
 def _isolate_emitters():
     clear_agent_emitters()

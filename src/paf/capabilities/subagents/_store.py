@@ -60,6 +60,7 @@ class SubagentTaskStore:
         agent: str,
         *,
         conversation_id: str | None = None,
+        reconcile: bool = True,
     ) -> None:
         # Lazy import: background_processes._store re-enters paf.capabilities.
         from paf.background_processes._store import _safe_cid
@@ -75,7 +76,8 @@ class SubagentTaskStore:
         self._jsonl = FlatJsonlStore(processes_root)
         self.dir = Path(processes_root) / _safe_key_segment(key)
         self.outputs_dir = self.dir / OUTPUTS_DIR
-        self._reconcile_once()
+        if reconcile:
+            self._reconcile_once()
 
     # -- reads -----------------------------------------------------------------
 

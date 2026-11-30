@@ -11,12 +11,15 @@ never an exception that would abort the parent run.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.toolsets import FunctionToolset
+
+from paf.capabilities.shell._store import ShellCommandStore
 
 from ._background import DEFAULT_MAX_CONCURRENT, OnComplete, background_tasks
 from ._roster import Leaf
@@ -62,6 +65,9 @@ class SubagentToolset(FunctionToolset[Any]):
         self.add_function(self.delegate_task, name="delegate_task")
         self.add_function(self.check_task, name="check_task")
         self.add_function(self.cancel_task, name="cancel_task")
+        self.add_function(
+            self.list_background_processes, name="list_background_processes"
+        )
 
     # -- helpers ---------------------------------------------------------------
 
@@ -92,6 +98,90 @@ class SubagentToolset(FunctionToolset[Any]):
         return counts[leaf.name] > leaf.policy.max_calls_per_run
 
     # -- tools -----------------------------------------------------------------
+
+    async def list_background_processes(self, ctx: RunContext[Any]) -> str:
+        """List this conversation's background subagents and shell commands.
+
+        Shows all recorded queued/running work and up to 20 recent completed or
+        failed tasks. Status is the latest recorded state, not a liveness probe.
+        Use check_task or check_command for results; don't poll in a loop.
+        """
+        cid = getattr(ctx, "conversation_id", None)
+        if not cid:
+            return "Background processes are unavailable without a conversation ID."
+
+        subagents = SubagentTaskStore(
+            self._processes_root, self._agent, conversation_id=cid, reconcile=False
+        )
+        records: list[tuple[str, dict[str, Any]]] = [
+            ("subagent", rec)
+            for rec in subagents.latest_all().values()
+            if rec.get("mode") == "background"
+        ]
+        shell = ShellCommandStore.open(
+            str(self._processes_root), self._agent, conversation_id=cid
+        )
+        latest_shell: dict[str, dict[str, Any]] = {}
+        shell_started: dict[str, Any] = {}
+        for rec in shell.read_all():
+            if rid := rec.get("run_id"):
+                shell_started.setdefault(str(rid), rec.get("timestamp"))
+                latest_shell[str(rid)] = rec
+        records.extend(("shell", rec) for rec in latest_shell.values())
+
+        active: list[str] = []
+        finished: list[tuple[str, str]] = []
+        now = datetime.now(UTC)
+        for kind, rec in records:
+            status = str(rec.get("status") or "unknown")
+            task_id = str(
+                rec.get("task_id") if kind == "subagent" else rec.get("run_id")
+            )
+            label = str(
+                rec.get("agent") if kind == "subagent" else rec.get("command") or ""
+            )
+            started = (
+                rec.get("created_at")
+                if kind == "subagent"
+                else shell_started.get(task_id)
+            )
+            elapsed = ""
+            if started:
+                try:
+                    stamp = datetime.fromisoformat(str(started))
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=UTC)
+                    elapsed = f", elapsed {max(0, int((now - stamp).total_seconds()))}s"
+                except ValueError:
+                    pass
+            check = "check_task" if kind == "subagent" else "check_command"
+            stop = "cancel_task" if kind == "subagent" else "stop_command"
+            detail = str(rec.get("detail") or "")[:300]
+            if kind == "shell" and rec.get("exit_code") is not None:
+                detail = f"exit {rec['exit_code']}"
+            line = f"- {kind} {task_id}: {status}{elapsed} — {label[:200]}"
+            if detail:
+                line += f" ({detail})"
+            line += f"; {check}({task_id!r})"
+            if status in ("queued", "running"):
+                active.append(f"{line}; {stop}({task_id!r})")
+            else:
+                finished.append(
+                    (str(rec.get("updated_at") or rec.get("timestamp") or ""), line)
+                )
+
+        if not active and not finished:
+            return "No background processes recorded for this conversation."
+        finished.sort(key=lambda item: item[0], reverse=True)
+        sections = ["Recorded status; running does not guarantee the process is alive."]
+        if active:
+            sections.append("Active:\n" + "\n".join(active))
+        if finished:
+            sections.append(
+                "Recent finished (up to 20):\n"
+                + "\n".join(line for _, line in finished[:20])
+            )
+        return "\n\n".join(sections)
 
     async def delegate_task(
         self,
