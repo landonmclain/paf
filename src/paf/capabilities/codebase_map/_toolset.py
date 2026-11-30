@@ -205,11 +205,15 @@ class CodebaseMapToolset(FunctionToolset):
         rescan cost). Mirrors the vault capability's lazy-sync pattern; this is
         the ``run_codebase_map`` tool's automatic counterpart — the manual
         force-reindex tool is kept as an escape hatch.
-        """
-        changed = self._storage.sync_changed(self._scan_root)
-        if changed:
-            from ._scan import scan_and_write
 
+        An interrupted scan also triggers a rescan: its snapshot no longer
+        vouches for the index (``index_is_consistent``), even though the files
+        on disk match it.
+        """
+        from ._scan import index_is_consistent, scan_and_write
+
+        changed = self._storage.sync_changed(self._scan_root)
+        if changed or not index_is_consistent(self._storage, self._scan_root):
             scan_and_write(self._scan_root, self._storage)
 
     # -- presentation helpers -------------------------------------------------

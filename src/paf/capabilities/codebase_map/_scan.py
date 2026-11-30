@@ -33,6 +33,7 @@ so the data lands on disk and can be eyeballed before any search logic is built 
 from __future__ import annotations
 
 import hashlib
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -128,6 +129,11 @@ def scan_and_write(
     Every in-scope file appears in all four — parsed files carry symbols, and files
     with no extractable symbols appear as ``unparsed: true`` records (still snapshotted
     as seen, so they never read as "changed").
+
+    Every artifact carries the same ``scan_id``, and the snapshot is written
+    **last**: it is the commit marker. A scan interrupted part-way leaves the old
+    snapshot (or none), whose ``scan_id`` no longer matches the index, so
+    ``index_is_consistent`` reports the set stale instead of fresh.
     """
     root = Path(scan_root).resolve()
     storage = storage or FlatFileStorage()
@@ -183,17 +189,28 @@ def scan_and_write(
     for row in index_rows:
         row["references_count"] = refs_by_path.get(row["path"], 0)
 
-    storage.write(ArtifactKind.SNAPSHOT, root, {"files": snap_files})
-    storage.write(ArtifactKind.INDEX, root, {"files": index_rows})
-    storage.write(ArtifactKind.MANIFEST, root, {"files": manifests})
-    storage.write(ArtifactKind.TOKENS, root, build_tokens(rich))
-    storage.write(ArtifactKind.OVERVIEW, root, build_overview(root))
+    scan_id = uuid.uuid4().hex
+    # INDEX goes first: ``index_is_consistent`` compares it with the snapshot.
+    storage.write(ArtifactKind.INDEX, root, {"scan_id": scan_id, "files": index_rows})
+    storage.write(ArtifactKind.MANIFEST, root, {"scan_id": scan_id, "files": manifests})
+    storage.write(ArtifactKind.TOKENS, root, {**build_tokens(rich), "scan_id": scan_id})
+    storage.write(
+        ArtifactKind.OVERVIEW, root, {**build_overview(root), "scan_id": scan_id}
+    )
 
     # Persist the symbol-bearing edge set (reference + call refinement) so
     # get_repo_map / distilled_map read it as a first-class artifact instead of re-parsing.
     from ._graph import build_edges
 
-    storage.write(ArtifactKind.GRAPH, root, {"edges": build_edges(rich, sources)})
+    storage.write(
+        ArtifactKind.GRAPH,
+        root,
+        {"scan_id": scan_id, "edges": build_edges(rich, sources)},
+    )
+    # The commit marker, written last (see the docstring).
+    storage.write(
+        ArtifactKind.SNAPSHOT, root, {"scan_id": scan_id, "files": snap_files}
+    )
 
     from ._store import index_dir_for_scan_root  # public location helper
 
@@ -206,6 +223,26 @@ def scan_and_write(
         "total_symbols": total_symbols,
         "index_dir": str(index_dir_for_scan_root(root)),
     }
+
+
+def index_is_consistent(storage: StorageService, scan_root: str | Path) -> bool:
+    """True when the index belongs to the scan the snapshot commits.
+
+    ``scan_and_write`` writes the index first and the snapshot last, so a scan
+    that died in between leaves an index whose ``scan_id`` differs from the
+    snapshot's (or an index with no snapshot). An index with no ``scan_id`` was
+    written before scan ids existed, when the snapshot was written first, so it
+    can't be trusted either: it is rebuilt once.
+    """
+    root = Path(scan_root).resolve()
+    snapshot = storage.read(ArtifactKind.SNAPSHOT, root)
+    index = storage.read(ArtifactKind.INDEX, root)
+    if index is None:
+        return True  # nothing indexed yet; sync_changed reports the files as new
+    if not isinstance(snapshot, dict) or not isinstance(index, dict):
+        return False
+    scan_id = index.get("scan_id")
+    return scan_id is not None and snapshot.get("scan_id") == scan_id
 
 
 def load_manifest(storage: FlatFileStorage, scan_root: str | Path) -> list[Any] | None:
