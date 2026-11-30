@@ -284,7 +284,7 @@ back to running on the host.
 sandbox expects: everything setup installs goes under `/paf-coding`, and each
 `/paf-coding/js/<dir>/node_modules` is mounted over the project's
 `<dir>/node_modules` for the offline commands. The image in
-[`docker/coding-sandbox`](../docker/coding-sandbox/Dockerfile) (Python 3.12 + uv,
+[`docker/coding-sandbox`](https://github.com/landonmclain/paf/blob/main/docker/coding-sandbox/Dockerfile) (Python 3.12 + uv,
 Node 22 with npm, pnpm and yarn 1, git) ships a setup script that does this:
 
 ```yaml
