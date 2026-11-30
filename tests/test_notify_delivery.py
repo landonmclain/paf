@@ -38,6 +38,34 @@ def _bare_session(monkeypatch: pytest.MonkeyPatch, prompts: list[str]) -> Any:
     return s
 
 
+def test_live_notify_publishes_message_to_turn_subscribers(monkeypatch):
+    class LiveRun:
+        def enqueue(self, content, priority="asap"):
+            assert content == "[system] child done"
+            return "enqueue-1"
+
+    async def scenario():
+        s = _bare_session(monkeypatch, [])
+        turn = s.start_turn("question")
+        await asyncio.sleep(0)
+        s._run = LiveRun()
+        events = turn.subscribe()
+        next_event = asyncio.create_task(anext(events))
+        await asyncio.sleep(0)
+        assert s.notify("[system] child done") == "enqueue-1"
+        event = await asyncio.wait_for(next_event, timeout=1)
+        assert sse._serialize_turn(event) == (
+            "background_message",
+            {"id": "enqueue-1", "text": "[system] child done"},
+        )
+        await events.aclose()
+        s._run = None
+        s.gates[0].set()
+        await turn._task
+
+    asyncio.run(scenario())
+
+
 def test_notify_while_a_turn_settles_becomes_the_next_turn(monkeypatch):
     prompts: list[str] = []
     started: list[str] = []

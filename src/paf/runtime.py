@@ -182,6 +182,14 @@ class ToolError:
 
 
 @dataclass(frozen=True)
+class BackgroundMessage:
+    """A background notification queued into the current turn."""
+
+    id: str
+    text: str
+
+
+@dataclass(frozen=True)
 class MaintenanceEvent:
     """Post-turn maintenance reporting — memory schedule, turn-log, etc.
 
@@ -197,7 +205,12 @@ class MaintenanceEvent:
 #: turn publishes (``paf.approvals``). Background/Maintenance events live on
 #: their own ``subscribe_tasks`` timeline, never the turn.
 TurnStreamEvent = (
-    StreamEvent | ToolRunning | ToolError | ApprovalRequested | ApprovalResolved
+    StreamEvent
+    | ToolRunning
+    | ToolError
+    | BackgroundMessage
+    | ApprovalRequested
+    | ApprovalResolved
 )
 
 
@@ -1348,9 +1361,13 @@ class Session:
         run = self._run
         if run is not None:
             try:
-                return run.enqueue(content, priority="asap")
+                enqueued = run.enqueue(content, priority="asap")
             except UserError:
                 pass  # the run has ended; the turn is settling
+            else:
+                if self._turn is not None:
+                    self._turn._publish(BackgroundMessage(id=enqueued, text=content))
+                return enqueued
         if self._turn is not None:
             self._deferred_notifies.append((content, on_started))
             return None

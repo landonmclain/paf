@@ -94,6 +94,7 @@ from paf.push import (
     settled_payload,
 )
 from paf.runtime import (
+    BackgroundMessage,
     Session,
     StreamEvent,
     ToolError,
@@ -556,6 +557,8 @@ def _prompt_view(prompt: str) -> dict[str, Any]:
 
 def _serialize_turn(ev: TurnStreamEvent) -> tuple[str, dict[str, Any]]:
     """Map a turn event to (sse-event-name, json-payload)."""
+    if isinstance(ev, BackgroundMessage):
+        return "background_message", {"id": ev.id, "text": ev.text}
     if isinstance(ev, StreamEvent):
         return ev.kind, {
             "text": ev.text,
