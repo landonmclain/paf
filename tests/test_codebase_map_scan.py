@@ -14,14 +14,17 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from paf.capabilities.codebase_map import (
     ArtifactKind,
+    CodebaseMapToolset,
     FlatFileStorage,
     ScanScope,
     run_codebase_map,
     walk_all_files,
 )
-from paf.capabilities.codebase_map._scan import scan_and_write
+from paf.capabilities.codebase_map._scan import index_is_consistent, scan_and_write
 
 
 def _seed(root: Path, rel: str, content: str = "x") -> Path:
@@ -174,6 +177,79 @@ def test_sync_changed_ignores_out_of_scope_files(tmp_path: Path) -> None:
     changed = store.sync_changed(root)
     assert "mod.py" in changed
     assert not any(".venv" in c for c in changed)
+
+
+# ------------------------------------------------------------ scan_id commit marker
+
+
+class _RecordingStorage(FlatFileStorage):
+    """Records write order; optionally fails on one artifact kind."""
+
+    def __init__(self, fail_on: ArtifactKind | None = None) -> None:
+        super().__init__()
+        self.fail_on = fail_on
+        self.writes: list[ArtifactKind] = []
+
+    def write(self, kind, scan_root, payload) -> None:
+        if kind == self.fail_on:
+            raise OSError(f"injected failure writing {kind}")
+        self.writes.append(kind)
+        super().write(kind, scan_root, payload)
+
+
+def test_scan_writes_one_scan_id_and_snapshot_last(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    _seed(root, "mod.py", "def f():\n    return 1\n")
+
+    store = _RecordingStorage()
+    scan_and_write(root, store)
+
+    assert store.writes[-1] == ArtifactKind.SNAPSHOT
+    ids = {store.read(kind, root)["scan_id"] for kind in store.writes}
+    assert len(ids) == 1 and None not in ids
+    assert index_is_consistent(store, root)
+
+
+def test_interrupted_scan_is_rescanned_on_next_read(tmp_path: Path) -> None:
+    """A scan that dies after the index is written must not be served as fresh,
+    even when the files on disk still match the snapshot."""
+    root = tmp_path / "project"
+    root.mkdir()
+    _seed(root, "mod.py", "def f():\n    return 1\n")
+    scan_and_write(root, FlatFileStorage())
+
+    broken = _RecordingStorage(fail_on=ArtifactKind.MANIFEST)
+    with pytest.raises(OSError):
+        scan_and_write(root, broken)
+    assert broken.writes == [ArtifactKind.INDEX]
+
+    store = FlatFileStorage()
+    assert store.sync_changed(root) == set()  # the files alone look fresh
+    assert not index_is_consistent(store, root)
+
+    CodebaseMapToolset(scan_root=root, storage=store).get_overview()
+
+    assert index_is_consistent(store, root)
+
+
+def test_index_without_scan_id_is_rebuilt_once(tmp_path: Path) -> None:
+    """Indexes written before scan ids existed can't be trusted; the next read
+    rebuilds them, and the rebuilt set is consistent."""
+    root = tmp_path / "project"
+    root.mkdir()
+    _seed(root, "mod.py", "def f():\n    return 1\n")
+    store = FlatFileStorage()
+    scan_and_write(root, store)
+    for kind in (ArtifactKind.INDEX, ArtifactKind.SNAPSHOT):
+        payload = store.read(kind, root)
+        del payload["scan_id"]
+        store.write(kind, root, payload)
+    assert not index_is_consistent(store, root)
+
+    CodebaseMapToolset(scan_root=root, storage=store).get_overview()
+
+    assert index_is_consistent(store, root)
 
 
 # ----------------------------------------------------------- run_codebase_map (entry point)
