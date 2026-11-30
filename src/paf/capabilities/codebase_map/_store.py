@@ -280,6 +280,10 @@ class FlatFileStorage:
     def _path_for(self, kind: ArtifactKind, scan_root: str | Path) -> Path:
         return self._dir_for(scan_root) / _ARTIFACT_FILENAMES[kind]
 
+    def index_dir(self, scan_root: str | Path) -> Path:
+        """The directory holding ``scan_root``'s artifacts (and its scan lock)."""
+        return self._dir_for(scan_root)
+
     # -- StorageService protocol --------------------------------------------
     def read(self, kind: ArtifactKind, scan_root: str | Path) -> Any | None:
         return read_json(self._path_for(kind, scan_root))

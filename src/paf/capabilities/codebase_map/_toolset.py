@@ -29,6 +29,7 @@ import posixpath
 from dataclasses import asdict
 from pathlib import Path
 
+from pydantic_ai import ModelRetry
 from pydantic_ai.toolsets import FunctionToolset
 
 from paf.capabilities._secret_files import is_secret_path
@@ -209,12 +210,28 @@ class CodebaseMapToolset(FunctionToolset):
         An interrupted scan also triggers a rescan: its snapshot no longer
         vouches for the index (``index_is_consistent``), even though the files
         on disk match it.
-        """
-        from ._scan import index_is_consistent, scan_and_write
 
-        changed = self._storage.sync_changed(self._scan_root)
-        if changed or not index_is_consistent(self._storage, self._scan_root):
-            scan_and_write(self._scan_root, self._storage)
+        Scans run under ``scan_lock``, so two processes never write one index at
+        once. A process that waited behind another's scan checks again and
+        usually finds nothing left to do. Known gap: a tool call that reads
+        several artifacts while another process's scan replaces them can see a
+        mixed set for that one call; the next call is consistent.
+        """
+        from ._scan import (
+            ScanInProgressError,
+            index_is_stale,
+            scan_and_write,
+            scan_lock,
+        )
+
+        if not index_is_stale(self._storage, self._scan_root):
+            return
+        try:
+            with scan_lock(self._storage, self._scan_root):
+                if index_is_stale(self._storage, self._scan_root):
+                    scan_and_write(self._scan_root, self._storage)
+        except ScanInProgressError as exc:
+            raise ModelRetry(f"{exc}; indexing is in progress, try again") from exc
 
     # -- presentation helpers -------------------------------------------------
 
@@ -703,9 +720,13 @@ class CodebaseMapToolset(FunctionToolset):
         summary (files found/extracted, symbol count, unparsed) — not the index
         contents (use ``get_overview``/``lookup_file``/``search_codebase`` to read).
         """
-        from ._scan import scan_and_write
+        from ._scan import ScanInProgressError, scan_and_write, scan_lock
 
-        res = scan_and_write(self._scan_root, self._storage)
+        try:
+            with scan_lock(self._storage, self._scan_root):
+                res = scan_and_write(self._scan_root, self._storage)
+        except ScanInProgressError as exc:
+            raise ModelRetry(f"{exc}; indexing is in progress, try again") from exc
         return (
             f"Re-indexed {res['scan_root']}\n"
             f"{res['extracted']} files extracted, {res['total_symbols']} symbols\n"

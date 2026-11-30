@@ -396,6 +396,9 @@ class _FakeStorage(FlatFileStorage):
     def sync_changed(self, scan_root):
         return self._underlying.sync_changed(scan_root)
 
+    def index_dir(self, scan_root):
+        return self._underlying.index_dir(scan_root)
+
     # -- the point: source bytes come from THIS backend, not the local file ------
     def read_block(self, block_ref) -> str | None:
         return f"SERVED-BY-SEAM:{block_ref.file}"

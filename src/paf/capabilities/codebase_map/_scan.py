@@ -32,8 +32,13 @@ so the data lands on disk and can be eyeballed before any search logic is built 
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
+import os
+import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -41,7 +46,13 @@ from typing import Any
 from ._analyze import analyze_file, detect_language
 from ._overview import build_overview
 from ._schema import FileInfo, path_rel_to_scan_root
-from ._store import ArtifactKind, FlatFileStorage, ScanScope, StorageService
+from ._store import (
+    ArtifactKind,
+    FlatFileStorage,
+    ScanScope,
+    StorageService,
+    index_dir_for_scan_root,
+)
 from ._tokens import build_tokens
 
 # Unparsed files still get a language tag when we can guess one (for later
@@ -243,6 +254,63 @@ def index_is_consistent(storage: StorageService, scan_root: str | Path) -> bool:
         return False
     scan_id = index.get("scan_id")
     return scan_id is not None and snapshot.get("scan_id") == scan_id
+
+
+def index_is_stale(storage: StorageService, scan_root: str | Path) -> bool:
+    """True when the files changed or the stored set doesn't hang together."""
+    root = Path(scan_root).resolve()
+    return bool(storage.sync_changed(root)) or not index_is_consistent(storage, root)
+
+
+#: How long a scan waits for another process's scan of the same repo.
+SCAN_LOCK_WAIT_S: float = 120.0
+_SCAN_LOCK_POLL_S = 0.05
+
+
+class ScanInProgressError(RuntimeError):
+    """Another process held the scan lock for longer than the wait allows."""
+
+
+@contextmanager
+def scan_lock(
+    storage: StorageService,
+    scan_root: str | Path,
+    *,
+    wait_s: float | None = None,
+) -> Iterator[None]:
+    """Hold the cross-process lock that serializes scans of one repo.
+
+    Two scans writing the same index at once can interleave into a mixed set
+    that still passes ``index_is_consistent``. The lock is an ``flock`` on
+    ``scan.lock`` in the index directory: per open file description, so it
+    also excludes other threads, and released by the OS if the holder dies.
+    Raises ``ScanInProgressError`` when it can't be had within ``wait_s``
+    (default ``SCAN_LOCK_WAIT_S``).
+    """
+    if wait_s is None:
+        wait_s = SCAN_LOCK_WAIT_S
+    root = Path(scan_root).resolve()
+    if isinstance(storage, FlatFileStorage):
+        lock_dir = storage.index_dir(root)
+    else:
+        lock_dir = index_dir_for_scan_root(root)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_dir / "scan.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ScanInProgressError(
+                        f"another process is indexing {root}"
+                    ) from None
+                time.sleep(_SCAN_LOCK_POLL_S)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock
 
 
 def load_manifest(storage: FlatFileStorage, scan_root: str | Path) -> list[Any] | None:
