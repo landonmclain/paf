@@ -33,6 +33,7 @@ from paf.observability.instrumentation import root_span
 from ._notify import excerpt
 from ._roster import Leaf
 from ._store import SubagentTaskStore, feed_view
+from ._truncation import RejectTruncatedResponse
 
 log = logging.getLogger(__name__)
 
@@ -110,7 +111,11 @@ async def run_subagent(
         await emit(store, running)
         try:
             result = await asyncio.wait_for(
-                leaf.agent.run(rec["task"], usage_limits=leaf.policy.usage_limits),
+                leaf.agent.run(
+                    rec["task"],
+                    usage_limits=leaf.policy.usage_limits,
+                    capabilities=[RejectTruncatedResponse()],
+                ),
                 leaf.policy.timeout_seconds,
             )
         except asyncio.CancelledError:

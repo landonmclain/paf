@@ -305,6 +305,65 @@ def test_leaf_exception_is_soft_failure_error_record_no_file(tmp_path: Path) -> 
     assert list(tmp_path.rglob("*.md")) == []
 
 
+def test_truncated_tool_call_retries_without_executing_it(tmp_path: Path) -> None:
+    requests = 0
+    executed: list[str] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return ModelResponse(
+                parts=[ToolCallPart("write", {"content": "partial"})],
+                finish_reason="length",
+            )
+        assert any(
+            "output token limit" in str(getattr(part, "content", ""))
+            for message in messages
+            for part in message.parts
+        )
+        return ModelResponse(parts=[TextPart("complete")], finish_reason="stop")
+
+    leaf = _leaf_from(model)
+
+    @leaf.agent.tool_plain
+    def write(content: str) -> str:
+        executed.append(content)
+        return "written"
+
+    out = _run(
+        _parent(
+            _sub(tmp_path, leaf),
+            [("delegate_task", {"agent_name": "writer", "task": "t"})],
+        )
+    )
+    assert "complete" in out
+    assert requests == 2
+    assert executed == []
+    assert _store(tmp_path).get(f"subagent.{CID}.1")["status"] == "done"
+
+
+def test_truncated_text_exhaustion_is_error_not_success(tmp_path: Path) -> None:
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[TextPart('{"name":"write_file","args":{"content":"partial')],
+            finish_reason="length",
+        )
+
+    leaf = Leaf("writer", "", Agent(FunctionModel(model), retries=3), LeafPolicy())
+    out = _run(
+        _parent(
+            _sub(tmp_path, leaf),
+            [("delegate_task", {"agent_name": "writer", "task": "t"})],
+        )
+    )
+    assert "output token limit" in out
+    rec = _store(tmp_path).get(f"subagent.{CID}.1")
+    assert rec is not None
+    assert rec["status"] == "error"
+    assert rec["output_path"] is None
+
+
 def test_leaf_retry_failure_preserves_underlying_cause(tmp_path: Path) -> None:
     def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         try:
