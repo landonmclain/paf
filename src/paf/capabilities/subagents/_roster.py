@@ -27,6 +27,7 @@ from typing import Any, Literal, cast
 
 from pydantic_ai import Agent, AgentSpec
 from pydantic_ai.usage import UsageLimits
+from pydantic_ai_harness.compaction import ClearToolResults
 
 from paf.providers import resolve_model
 from paf.retries import spec_retry_defaults
@@ -225,7 +226,9 @@ def load_leaf(
         description=spec.description,
         instructions=TLDR_INSTRUCTION,
         model_settings=cast(Any, spec.model_settings),
-        capabilities=capabilities,
+        # A leaf works in one long turn: clear older results in batches while
+        # retaining the task, tool calls, and four most recent results.
+        capabilities=[*capabilities, ClearToolResults(max_messages=18, keep_pairs=4)],
     )
     return Leaf(
         name=name,

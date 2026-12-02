@@ -461,6 +461,37 @@ def test_timeout_and_usage_limit_are_errors(tmp_path: Path) -> None:
     assert "UsageLimitExceeded" in out
 
 
+def test_last_request_is_reserved_for_tool_free_handoff(tmp_path: Path) -> None:
+    seen: list[tuple[list[str], str]] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        tools = [tool.name for tool in info.function_tools]
+        text = str(messages[-1])
+        seen.append((tools, text))
+        if len(seen) == 1:
+            return ModelResponse(parts=[ToolCallPart("do_work", {})])
+        return ModelResponse(parts=[TextPart("Partial work; tests remain.")])
+
+    leaf = _leaf_from(
+        model, policy=LeafPolicy(usage_limits=UsageLimits(request_limit=2))
+    )
+
+    @leaf.agent.tool_plain
+    def do_work() -> str:
+        return "work done"
+
+    out = _run(
+        _parent(
+            _sub(tmp_path, leaf),
+            [("delegate_task", {"agent_name": "writer", "task": "t"})],
+        )
+    )
+    assert "Partial work; tests remain." in out
+    assert seen[0][0] == ["do_work"]
+    assert seen[1][0] == []
+    assert "No more tool calls are available" in seen[1][1]
+
+
 def test_unknown_agent_is_model_retry(tmp_path: Path) -> None:
     toolset = _sub(tmp_path, _text_leaf("ok")).get_toolset()
     assert toolset is not None
@@ -586,6 +617,44 @@ def test_writer_leaf_from_spec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         "check_task",
         "search_conversation_history",
     }
+
+
+def test_leaf_clears_old_tool_results_during_its_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real leaf clears old returns without losing its task or recent results."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    from paf.capabilities.persistence import _build_store
+    from paf.capabilities.subagents import load_leaf
+
+    leaf = load_leaf("writer_subagent", store=_build_store(), filesystem_config=None)
+
+    @leaf.agent.tool_plain
+    def sample_tool(index: int) -> str:
+        return f"result-{index}"
+
+    seen: list[ModelMessage] = []
+    calls = 0
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls, seen
+        if calls < 12:
+            calls += 1
+            return ModelResponse(parts=[ToolCallPart("sample_tool", {"index": calls})])
+        seen = list(messages)
+        return ModelResponse(parts=[TextPart("done")])
+
+    assert (
+        leaf.agent.run_sync("original assignment", model=FunctionModel(fn)).output
+        == "done"
+    )
+    parts = [part for message in seen for part in message.parts]
+    assert any(
+        getattr(part, "content", None) == "original assignment" for part in parts
+    )
+    returns = [part.content for part in parts if isinstance(part, ToolReturnPart)]
+    assert "[tool result cleared]" in returns
+    assert returns[-4:] == [f"result-{index}" for index in range(9, 13)]
 
 
 def test_usage_dict_is_json_safe_with_decimal_cost() -> None:

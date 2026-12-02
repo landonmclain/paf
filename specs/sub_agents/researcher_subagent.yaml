@@ -19,7 +19,7 @@ subagent:
   timeout_seconds: 600
   usage_limits:
     request_limit: 40
-    total_tokens_limit: 600000
+    total_tokens_limit: 1200000
   background: allowed   # allowed | required | never
 
 model_settings:

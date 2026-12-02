@@ -18,7 +18,7 @@ subagent:
   timeout_seconds: 300
   usage_limits:
     request_limit: 30
-    total_tokens_limit: 400000
+    total_tokens_limit: 800000
   background: allowed   # allowed | required | never
 
 filesystem:

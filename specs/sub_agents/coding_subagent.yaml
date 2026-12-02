@@ -6,10 +6,9 @@ description: General coding sub-agent for small, well-scoped engineering tasks. 
 profile: coding
 subagent:
   name: coding
-  timeout_seconds: 900
+  timeout_seconds: 1800
   usage_limits:
-    request_limit: 30
-    total_tokens_limit: 400000
+    request_limit: 80
   background: required   # allowed | required | never
 
 filesystem:

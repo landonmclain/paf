@@ -30,6 +30,7 @@ from paf.background_processes._events import (
 from paf.errors import model_error_detail
 from paf.observability.instrumentation import root_span
 
+from ._final_report import FinalReportAtLimit
 from ._notify import excerpt
 from ._roster import Leaf
 from ._store import SubagentTaskStore, feed_view
@@ -114,7 +115,7 @@ async def run_subagent(
                 leaf.agent.run(
                     rec["task"],
                     usage_limits=leaf.policy.usage_limits,
-                    capabilities=[RejectTruncatedResponse()],
+                    capabilities=[RejectTruncatedResponse(), FinalReportAtLimit()],
                 ),
                 leaf.policy.timeout_seconds,
             )
