@@ -403,8 +403,10 @@ class ShellToolset(FunctionToolset[AgentDepsT]):
         """
         self._check_command(command)
         cid = self._conversation_id or "global"
-        seq = self._next_seq(cid)
-        run_id = f"shell.{cid}.{seq}"
+        if self._bg_queue is not None and self._shell_cmds is not None:
+            run_id = self._shell_cmds.reserve_id(cid)
+        else:
+            run_id = f"shell.{cid}.{self._next_seq(cid)}"
         # Emit the "running" event synchronously so the live feed sees the
         # command instantly; the queue worker then spawns, records pid, and
         # supervises to completion.

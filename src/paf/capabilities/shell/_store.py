@@ -21,11 +21,14 @@ module's callers.
 
 from __future__ import annotations
 
+import fcntl
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 from paf.capabilities._storage import AppendOnlyStore, FlatJsonlStore
+from paf.capabilities._storage._atomic import write_atomic
 
 DEFAULT_KIND = "shell_cmds"
 OUTPUTS_DIR = "shell_outputs"
@@ -87,6 +90,52 @@ class ShellCommandStore:
     def append(self, event: dict[str, Any]) -> dict[str, Any]:
         """Append one rich shell record. No interpretation — just a record."""
         return self._store.append(self._kind, self._agent, event)
+
+    def reserve_id(self, conversation_id: str) -> str:
+        """Reserve a durable sequence before a background command is queued.
+
+        The stable sidecar lock coordinates independent toolsets and processes.
+        Sequence gaps are intentional when a reservation is not launched.
+        """
+        if self.outputs_dir is None:
+            raise OSError("shell ID reservation requires a filesystem store")
+        directory = self.outputs_dir.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        counter = directory / f".{self._kind}.sequence"
+        lock = directory / f".{self._kind}.sequence.lock"
+        prefix = f"shell.{conversation_id}."
+        with lock.open("a", encoding="utf-8") as handle:
+            deadline = time.monotonic() + 10.0
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            "timed out reserving shell command ID"
+                        ) from exc
+                    time.sleep(0.01)
+            try:
+                try:
+                    sequence = int(counter.read_text(encoding="utf-8"))
+                    if sequence < 0:
+                        raise ValueError("negative sequence")
+                except FileNotFoundError:
+                    sequence = 0
+                except ValueError as exc:
+                    raise OSError("invalid shell ID sequence file") from exc
+                for rec in self.read_all():
+                    run_id = rec.get("run_id")
+                    if isinstance(run_id, str) and run_id.startswith(prefix):
+                        suffix = run_id[len(prefix) :]
+                        if suffix.isdigit():
+                            sequence = max(sequence, int(suffix))
+                sequence += 1
+                write_atomic(counter, str(sequence))
+                return f"{prefix}{sequence}"
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def read_all(self) -> list[dict[str, Any]]:
         """All shell records in append (file line) order."""

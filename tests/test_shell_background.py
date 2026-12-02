@@ -20,6 +20,8 @@ The repo runs the default suite with ``-m 'not live'`` and uses sync
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -65,6 +67,52 @@ def _toolset(
 
 def _processes(tmp_path: Path) -> Path:
     return tmp_path / "processes"
+
+
+def _reserve_shell_ids(root: str) -> list[str]:
+    store = ShellCommandStore.open(root, "demo_assistant", conversation_id="c1")
+    return [store.reserve_id("c1") for _ in range(10)]
+
+
+def test_shell_id_reservations_are_unique_across_processes(tmp_path: Path) -> None:
+    root = str(_processes(tmp_path))
+    store = ShellCommandStore.open(root, "demo_assistant", conversation_id="c1")
+    store.append({"run_id": "shell.c1.20", "status": "done"})
+    with ProcessPoolExecutor(
+        max_workers=4, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        batches = list(pool.map(_reserve_shell_ids, [root] * 4))
+    ids = [value for batch in batches for value in batch]
+    assert len(set(ids)) == 40
+    assert {int(value.rsplit(".", 1)[1]) for value in ids} == set(range(21, 61))
+    assert store.reserve_id("c1") == "shell.c1.61"
+
+
+def test_corrupt_shell_id_counter_fails_closed(tmp_path: Path) -> None:
+    store = ShellCommandStore.open(
+        str(_processes(tmp_path)), "demo_assistant", conversation_id="c1"
+    )
+    assert store.reserve_id("c1") == "shell.c1.1"
+    assert store.outputs_dir is not None
+    (store.outputs_dir.parent / ".shell_cmds.sequence").write_text("broken")
+    with pytest.raises(OSError, match="invalid shell ID sequence"):
+        store.reserve_id("c1")
+
+
+def test_simultaneous_background_starts_reserve_distinct_ids(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with _toolset(tmp_path, conversation_id="c1") as toolset:
+            assert toolset._bg_queue is not None
+            jobs = []
+            toolset._bg_queue.enqueue = lambda run_id, job: jobs.append(job)
+            results = await asyncio.gather(
+                *(toolset.start_command(f"echo {index}") for index in range(5))
+            )
+            ids = [result.split("ID: ")[1] for result in results]
+            assert len(set(ids)) == 5
+            assert {job.run_id for job in jobs} == set(ids)
+
+    asyncio.run(scenario())
 
 
 def test_shell_store_append_read_and_recent(tmp_path: Path) -> None:
