@@ -35,6 +35,23 @@ def _seed(root: Path, rel: str, content: str) -> Path:
     return p
 
 
+def test_read_block_reads_current_source_without_rebuilding_index(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    source = _seed(root, "module.py", "old_value = 1\n")
+    store = FlatFileStorage(index_root=tmp_path / "index")
+    scan_and_write(root, store)
+    source.write_text("new_value = 2\n", encoding="utf-8")
+    toolset = CodebaseMapToolset(scan_root=root, storage=store)
+
+    assert toolset.read_block("module.py") == "new_value = 2\n"
+    assert store.sync_changed(root) == {"module.py"}
+    assert "new_value" in str(toolset.lookup_file("module.py"))
+    assert store.sync_changed(root) == set()
+
+
 _SRC_A = (
     '"""A module with a docstring."""\n'
     "\n"

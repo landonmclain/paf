@@ -196,9 +196,9 @@ class CodebaseMapToolset(FunctionToolset):
     # -- index freshness -----------------------------------------------------
 
     def _ensure_fresh(self) -> None:
-        """Lazy auto-index: rescan ONLY if the on-disk corpus changed.
+        """Lazy auto-index before index-backed reads when the corpus changed.
 
-        Runs before every read tool. ``sync_changed`` is a cheap stat + sha256
+        ``sync_changed`` is a cheap stat + sha256
         pass over in-scope files (millisecond-scale on a repo paf's size); if it
         reports any changed/new file, we do a FULL ``scan_and_write`` rescan so
         the overview / lookup / search read a current index instead of a stale
@@ -535,7 +535,6 @@ class CodebaseMapToolset(FunctionToolset):
         file_part, _, line_part = block_ref.partition(":")
         if is_secret_path(file_part):
             return None
-        self._ensure_fresh()
         span: Span = Span()
         if line_part:
             try:
